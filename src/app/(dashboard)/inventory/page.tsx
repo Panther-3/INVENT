@@ -1,0 +1,208 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { Plus, Search, Download, Info, Pencil, Trash2, AlertTriangle } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { useProductsStore } from "@/store/products-store";
+import { ProductFormDrawer } from "@/components/inventory/add-product-drawer";
+import { formatCurrency, formatNumber, downloadCSV } from "@/lib/utils";
+import type { Product } from "@/types";
+
+export default function InventoryPage() {
+  const products = useProductsStore((s) => s.products);
+  const removeProduct = useProductsStore((s) => s.removeProduct);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("All");
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Product | null>(null);
+
+  const productCategories = useMemo(
+    () => Array.from(new Set(products.map((p) => p.category))).sort(),
+    [products]
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return products.filter(
+      (p) =>
+        (category === "All" || p.category === category) &&
+        (!q ||
+          p.name.toLowerCase().includes(q) ||
+          p.sku.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          (p.brand ?? "").toLowerCase().includes(q) ||
+          (p.specifications ?? "").toLowerCase().includes(q))
+    );
+  }, [products, query, category]);
+
+  const unpriced = products.filter((p) => p.sellingPrice <= 0).length;
+  const lowStock = products.filter((p) => p.stockKnown && p.quantity <= p.reorderLevel).length;
+  const stockValue = products.reduce((sum, p) => sum + p.costPrice * p.quantity, 0);
+
+  function openAdd() {
+    setEditing(null);
+    setFormOpen(true);
+  }
+  function openEdit(p: Product) {
+    setEditing(p);
+    setFormOpen(true);
+  }
+  function del(p: Product) {
+    if (confirm(`Delete "${p.name}" (${p.sku})? This can't be undone.`)) removeProduct(p.id);
+  }
+
+  function exportCsv() {
+    downloadCSV(
+      "inventory.csv",
+      ["Code", "Name", "Brand", "Category", "Sub-category", "Specification", "Unit", "Packaging", "Cost", "Price", "Qty"],
+      filtered.map((p) => [
+        p.sku, p.name, p.brand ?? "", p.category, p.subCategory ?? "", p.specifications ?? "",
+        p.unitOfMeasure ?? "", p.packaging ?? "", p.costPrice, p.sellingPrice, p.quantity,
+      ])
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Inventory</h1>
+          <p className="text-sm text-muted-foreground">
+            {formatNumber(products.length)} products · <span className="text-warning">{lowStock} low on stock</span> · stock value {formatCurrency(stockValue)}
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={exportCsv}>
+            <Download className="size-4" /> Export
+          </Button>
+          <Button size="sm" onClick={openAdd}>
+            <Plus className="size-4" /> Add product
+          </Button>
+        </div>
+      </div>
+
+      {unpriced > 0 && (
+        <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning">
+          <Info className="mt-0.5 size-4 shrink-0" />
+          <p>{formatNumber(unpriced)} products still need a selling price set.</p>
+        </div>
+      )}
+
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search name, code, brand, spec…"
+              className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none focus:border-brand focus:bg-background"
+            />
+          </div>
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className="h-9 rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-brand"
+          >
+            <option value="All">All categories</option>
+            {productCategories.map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+          <span className="ml-auto text-xs text-muted-foreground">{formatNumber(filtered.length)} shown</span>
+        </div>
+
+        {/* Spreadsheet-style table: single-line rows, horizontal scroll on narrow screens */}
+        <div className="overflow-x-auto">
+          <table className="w-full border-separate border-spacing-0 text-sm">
+            <thead>
+              <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground [&>th]:whitespace-nowrap [&>th]:border-b [&>th]:border-border [&>th]:bg-muted [&>th]:px-4 [&>th]:py-2.5 [&>th]:font-medium">
+                <th>Product</th>
+                <th>Brand</th>
+                <th>Category</th>
+                <th>Sub-category</th>
+                <th>Specification</th>
+                <th>Unit</th>
+                <th>Code</th>
+                <th className="text-right">Cost</th>
+                <th className="text-right">Price</th>
+                <th className="text-right">In stock</th>
+                <th>Status</th>
+                <th className="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="[&>tr>td]:whitespace-nowrap [&>tr>td]:border-b [&>tr>td]:border-border/50 [&>tr>td]:px-4 [&>tr>td]:py-2.5">
+              {filtered.map((p) => {
+                const unit = [p.unitOfMeasure, p.packaging].filter(Boolean).join(" · ");
+                const out = p.quantity <= 0;
+                const low = !out && p.quantity <= p.reorderLevel;
+                return (
+                  <tr key={p.id} className="even:bg-muted/20 hover:bg-brand/5">
+                    <td className="max-w-[240px] truncate font-medium" title={p.name}>{p.name}</td>
+                    <td className="text-muted-foreground">{p.brand ?? "—"}</td>
+                    <td className="text-muted-foreground">{p.category}</td>
+                    <td className="max-w-[160px] truncate text-muted-foreground" title={p.subCategory ?? ""}>{p.subCategory ?? "—"}</td>
+                    <td className="max-w-[180px] truncate text-muted-foreground" title={p.specifications ?? ""}>{p.specifications ?? "—"}</td>
+                    <td className="text-muted-foreground">{unit || "—"}</td>
+                    <td className="font-mono text-xs text-muted-foreground">{p.sku}</td>
+                    <td className="text-right tabular-nums text-muted-foreground">{formatCurrency(p.costPrice)}</td>
+                    <td className="text-right font-medium tabular-nums">{formatCurrency(p.sellingPrice)}</td>
+                    <td className="text-right tabular-nums">
+                      <span className={out ? "text-destructive" : low ? "text-warning" : "text-foreground"}>
+                        {(low || out) && <AlertTriangle className="mr-1 inline size-3.5 align-[-2px]" />}
+                        {formatNumber(p.quantity)}
+                      </span>
+                    </td>
+                    <td>
+                      {!p.stockKnown ? (
+                        <Badge variant="muted">Catalogue</Badge>
+                      ) : (
+                        <Badge variant={out ? "destructive" : low ? "warning" : "success"}>
+                          {out ? "Out of stock" : low ? "Low stock" : "In stock"}
+                        </Badge>
+                      )}
+                    </td>
+                    <td>
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          onClick={() => openEdit(p)}
+                          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                          aria-label={`Edit ${p.name}`}
+                        >
+                          <Pencil className="size-4" />
+                        </button>
+                        <button
+                          onClick={() => del(p)}
+                          className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          aria-label={`Delete ${p.name}`}
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={12} className="px-5 py-12 text-center text-muted-foreground">
+                    No products match your search.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <ProductFormDrawer
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        categories={productCategories}
+        product={editing}
+      />
+    </div>
+  );
+}

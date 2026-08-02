@@ -1,0 +1,64 @@
+"use client";
+
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+
+export type NotificationKind =
+  | "sale"
+  | "payment"
+  | "order"
+  | "expense"
+  | "stock"
+  | "customer"
+  | "document"
+  | "system";
+
+export interface Notification {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body?: string;
+  href?: string;
+  createdAt: string; // ISO datetime
+  read: boolean;
+}
+
+// minutes-ago -> ISO, for believable seeded timestamps
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+
+const SEED: Notification[] = [
+  { id: "seed-stock", kind: "stock", title: "Low stock alert", body: "Several products are at or below their reorder level.", href: "/inventory", createdAt: ago(35), read: false },
+  { id: "seed-pay", kind: "payment", title: "Payment received", body: "Kwabena Osei paid ₵500 toward their balance.", href: "/customers", createdAt: ago(140), read: false },
+  { id: "seed-order", kind: "order", title: "Purchase order received", body: "PO-1043 from AutoParts Ghana Ltd — ₵1,850.", href: "/suppliers", createdAt: ago(520), read: true },
+  { id: "seed-doc", kind: "document", title: "New document uploaded", body: "Q2 Stock Count.xlsx was added to Documents.", href: "/documents", createdAt: ago(1500), read: true },
+  { id: "seed-welcome", kind: "system", title: "Welcome to BusinessFlow", body: "Your workspace is ready — explore the modules from the sidebar.", createdAt: ago(2880), read: true },
+];
+
+interface NotificationsState {
+  items: Notification[];
+  add: (n: Omit<Notification, "id" | "createdAt" | "read"> & { id?: string; read?: boolean }) => void;
+  markRead: (id: string) => void;
+  markAllRead: () => void;
+  remove: (id: string) => void;
+  clearAll: () => void;
+}
+
+export const useNotificationsStore = create<NotificationsState>()(
+  persist(
+    (set) => ({
+      items: SEED,
+      add: (n) =>
+        set((s) => ({
+          items: [
+            { ...n, id: n.id ?? `n${Date.now()}`, createdAt: new Date().toISOString(), read: n.read ?? false },
+            ...s.items,
+          ].slice(0, 50), // keep the log bounded
+        })),
+      markRead: (id) => set((s) => ({ items: s.items.map((x) => (x.id === id ? { ...x, read: true } : x)) })),
+      markAllRead: () => set((s) => ({ items: s.items.map((x) => ({ ...x, read: true })) })),
+      remove: (id) => set((s) => ({ items: s.items.filter((x) => x.id !== id) })),
+      clearAll: () => set({ items: [] }),
+    }),
+    { name: "businessflow-notifications", version: 1 }
+  )
+);
