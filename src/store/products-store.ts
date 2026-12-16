@@ -11,6 +11,7 @@ interface ProductsState {
   products: Product[];
   addProduct: (p: NewProduct) => Product;
   updateProduct: (id: string, patch: Partial<Product>) => void;
+  adjustStock: (id: string, delta: number) => void;
   removeProduct: (id: string) => void;
   reset: () => void;
 }
@@ -33,6 +34,12 @@ export const useProductsStore = create<ProductsState>()(
       },
       updateProduct: (id, patch) =>
         set((s) => ({ products: s.products.map((x) => (x.id === id ? { ...x, ...patch } : x)) })),
+      adjustStock: (id, delta) =>
+        set((s) => ({
+          products: s.products.map((x) =>
+            x.id === id ? { ...x, quantity: Math.max(0, x.quantity + delta), stockKnown: true } : x
+          ),
+        })),
       removeProduct: (id) => set((s) => ({ products: s.products.filter((x) => x.id !== id) })),
       reset: () => set({ products: seed }),
     }),

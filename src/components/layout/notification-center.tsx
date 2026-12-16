@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Bell, ShoppingCart, Wallet, ClipboardList, AlertTriangle,
-  UserPlus, FileText, Info, Check, X, CheckCheck, Receipt,
+  UserPlus, FileText, Info, Check, X, CheckCheck, Receipt, Undo2
 } from "lucide-react";
 import { useNotificationsStore, type NotificationKind } from "@/store/notifications-store";
 import { useProductsStore } from "@/store/products-store";
@@ -14,6 +14,7 @@ import { formatCurrency, formatNumber, cn } from "@/lib/utils";
 
 const KIND_STYLE: Record<NotificationKind, { icon: typeof Bell; tone: string }> = {
   sale: { icon: ShoppingCart, tone: "bg-success/10 text-success" },
+  return: { icon: Undo2, tone: "bg-brand/10 text-brand" },
   payment: { icon: Wallet, tone: "bg-success/10 text-success" },
   order: { icon: ClipboardList, tone: "bg-brand/10 text-brand" },
   expense: { icon: Receipt, tone: "bg-destructive/10 text-destructive" },

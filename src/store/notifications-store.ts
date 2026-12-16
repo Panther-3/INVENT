@@ -5,6 +5,7 @@ import { persist } from "zustand/middleware";
 
 export type NotificationKind =
   | "sale"
+  | "return"
   | "payment"
   | "order"
   | "expense"

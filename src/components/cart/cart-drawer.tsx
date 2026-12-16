@@ -23,6 +23,7 @@ export function CartDrawer() {
   const notify = useNotificationsStore((s) => s.add);
 
   const [method, setMethod] = useState<(typeof PAYMENT_METHODS)[number]>("Cash");
+  const [received, setReceived] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
 
   // The cart is a salesperson-only tool; never render it for other roles.
@@ -32,6 +33,12 @@ export function CartDrawer() {
   const tax = subtotal * TAX_RATE;
   const total = subtotal + tax;
   const unpriced = lines.some((l) => l.unitPrice <= 0);
+
+  const receivedNum = Number(received || 0);
+  // Change is only handed back on cash; other methods are verified for the exact amount.
+  const change = method === "Cash" ? Math.max(0, receivedNum - total) : 0;
+  const shortfall = receivedNum < total;
+  const canCharge = lines.length > 0 && !unpriced && !shortfall;
 
   function checkout() {
     setReceipt({
@@ -44,8 +51,11 @@ export function CartDrawer() {
       subtotal,
       tax,
       total,
+      received: receivedNum,
+      change,
     });
     clear();
+    setReceived("");
     setCartOpen(false);
     notify({
       kind: "sale",
@@ -100,6 +110,49 @@ export function CartDrawer() {
                 </div>
               </div>
 
+              {/* Amount received & change */}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="w-16 shrink-0 text-xs text-muted-foreground">Received</span>
+                  <div className="relative flex-1">
+                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">₵</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={received}
+                      onChange={(e) => setReceived(e.target.value)}
+                      placeholder="0.00"
+                      className={cn(
+                        "h-9 w-full rounded-md border bg-background pl-6 pr-2 text-right text-sm outline-none focus:border-brand",
+                        shortfall && received !== "" ? "border-warning" : "border-input"
+                      )}
+                    />
+                  </div>
+                  <button
+                    onClick={() => setReceived(total.toFixed(2))}
+                    className="shrink-0 rounded-md border border-input px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted"
+                  >
+                    Exact
+                  </button>
+                </div>
+                {method === "Cash" ? (
+                  <div className="flex justify-between px-1 text-sm">
+                    <span className="text-muted-foreground">Change</span>
+                    <span className={cn("font-semibold tabular-nums", change > 0 ? "text-success" : "text-muted-foreground")}>
+                      {formatCurrency(change)}
+                    </span>
+                  </div>
+                ) : (
+                  <p className="px-1 text-xs text-muted-foreground">
+                    Confirm the exact {method} amount was received — no change is given.
+                  </p>
+                )}
+                {shortfall && received !== "" && (
+                  <p className="px-1 text-xs text-warning">Received is less than the total due.</p>
+                )}
+              </div>
+
               {unpriced && (
                 <p className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">
                   Some items have no price yet — set a unit price before charging.
@@ -109,7 +162,7 @@ export function CartDrawer() {
                 <Button variant="outline" className="flex-1" onClick={clear}>
                   Clear
                 </Button>
-                <Button className="flex-1" disabled={unpriced} onClick={checkout}>
+                <Button className="flex-1" disabled={!canCharge} onClick={checkout}>
                   Charge {formatCurrency(total)}
                 </Button>
               </div>

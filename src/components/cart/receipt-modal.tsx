@@ -21,6 +21,8 @@ export interface Receipt {
   subtotal: number;
   tax: number;
   total: number;
+  received: number;
+  change: number;
 }
 
 export function ReceiptModal({ receipt, onClose }: { receipt: Receipt; onClose: () => void }) {
@@ -74,6 +76,8 @@ export function ReceiptModal({ receipt, onClose }: { receipt: Receipt; onClose: 
             <div className="mt-1 flex justify-between border-t border-neutral-300 pt-1 text-sm font-bold">
               <span>TOTAL</span><span className="tabular-nums">{formatCurrency(receipt.total)}</span>
             </div>
+            <div className="mt-1.5 flex justify-between text-neutral-600"><span>Paid ({receipt.method})</span><span className="tabular-nums">{formatCurrency(receipt.received)}</span></div>
+            <div className="flex justify-between font-semibold"><span>Change</span><span className="tabular-nums">{formatCurrency(receipt.change)}</span></div>
           </div>
 
           <div className="my-3 border-t border-dashed border-neutral-300" />
