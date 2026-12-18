@@ -2,6 +2,7 @@ import { AuthGuard } from "@/components/auth/auth-guard";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
 import { CartDrawer } from "@/components/cart/cart-drawer";
+import { BusinessBootstrap } from "@/components/layout/business-bootstrap";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -14,6 +15,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </div>
       </div>
       <CartDrawer />
+      <BusinessBootstrap />
     </AuthGuard>
   );
 }

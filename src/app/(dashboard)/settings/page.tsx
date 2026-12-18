@@ -1,17 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Building2,
-  Users,
-  Landmark,
-  Bell,
-  Database,
-  Check,
-  Plus,
-  Trash2,
-  Upload,
-  ShieldAlert,
+  Building2, Users, Check, Plus, Trash2, Upload, Pencil, Loader2, AlertCircle,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -19,104 +10,61 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { teamMembers, businessProfileDefaults, products } from "@/lib/mock-data";
-import { cn, downloadCSV } from "@/lib/utils";
+import { Drawer } from "@/components/ui/drawer";
+import { useAuthStore } from "@/store/auth-store";
+import { useBusinessStore } from "@/store/business-store";
+import { cn } from "@/lib/utils";
 import type { Role } from "@/types";
 
-type Section = "business" | "team" | "tax" | "notifications" | "data";
-
+type Section = "business" | "team";
 const SECTIONS: { value: Section; label: string; icon: typeof Building2 }[] = [
   { value: "business", label: "Business", icon: Building2 },
-  { value: "team", label: "Team & roles", icon: Users },
-  { value: "tax", label: "Tax & currency", icon: Landmark },
-  { value: "notifications", label: "Notifications", icon: Bell },
-  { value: "data", label: "Data & backup", icon: Database },
+  { value: "team", label: "Team & users", icon: Users },
 ];
 
 const CURRENCIES = ["GHS", "NGN", "USD", "EUR", "GBP", "KES", "ZAR"];
-
-const ROLE_META: Record<Role, { label: string; variant: "default" | "success" | "warning" | "muted" }> = {
-  SUPER_ADMIN: { label: "Admin", variant: "default" },
-  BUSINESS_OWNER: { label: "Owner", variant: "default" },
-  MANAGER: { label: "Manager", variant: "success" },
-  ACCOUNTANT: { label: "Accountant", variant: "warning" },
-  CASHIER: { label: "Cashier", variant: "muted" },
+const ROLES: Role[] = ["SUPER_ADMIN", "BUSINESS_OWNER", "MANAGER", "CASHIER", "ACCOUNTANT"];
+const ROLE_LABEL: Record<Role, string> = {
+  SUPER_ADMIN: "Admin", BUSINESS_OWNER: "Owner", MANAGER: "Manager", CASHIER: "Cashier", ACCOUNTANT: "Accountant",
 };
-
-const selectClass =
-  "h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30";
+const selectClass = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30";
+const inputCls = selectClass;
 
 export default function SettingsPage() {
   const [section, setSection] = useState<Section>("business");
-  const [saved, setSaved] = useState(false);
-
-  function markSaved() {
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  }
-
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-        <p className="text-sm text-muted-foreground">
-          Manage your business profile, team, and system preferences.
-        </p>
+        <p className="text-sm text-muted-foreground">Manage your business profile and the people who can sign in.</p>
       </div>
-
       <div className="grid gap-6 lg:grid-cols-[220px_1fr]">
-        {/* Section nav */}
         <nav className="flex gap-1 overflow-x-auto lg:flex-col lg:overflow-visible">
           {SECTIONS.map((s) => {
             const Icon = s.icon;
             const active = s.value === section;
             return (
-              <button
-                key={s.value}
-                onClick={() => setSection(s.value)}
-                className={cn(
-                  "flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors lg:w-full",
-                  active
-                    ? "bg-brand/10 text-brand"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                )}
-              >
-                <Icon className="size-[18px]" />
-                {s.label}
+              <button key={s.value} onClick={() => setSection(s.value)}
+                className={cn("flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors lg:w-full",
+                  active ? "bg-brand/10 text-brand" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+                <Icon className="size-[18px]" /> {s.label}
               </button>
             );
           })}
         </nav>
-
         <div className="min-w-0">
-          {section === "business" && <BusinessSection onSave={markSaved} saved={saved} />}
-          {section === "team" && <TeamSection />}
-          {section === "tax" && <TaxSection onSave={markSaved} saved={saved} />}
-          {section === "notifications" && <NotificationsSection onSave={markSaved} saved={saved} />}
-          {section === "data" && <DataSection />}
+          {section === "business" ? <BusinessSection /> : <TeamSection />}
         </div>
       </div>
     </div>
   );
 }
 
-function SaveBar({ onSave, saved }: { onSave: () => void; saved: boolean }) {
+function Banner({ tone, children }: { tone: "success" | "error"; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-end gap-3 border-t border-border p-4">
-      {saved && (
-        <span className="flex items-center gap-1.5 text-sm text-success">
-          <Check className="size-4" /> All changes saved
-        </span>
-      )}
-      <Button onClick={onSave}>Save changes</Button>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-1.5">
-      <Label>{label}</Label>
+    <div className={cn("flex items-center gap-2 rounded-md px-3 py-2 text-sm",
+      tone === "success" ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive")}>
+      {tone === "success" ? <Check className="size-4" /> : <AlertCircle className="size-4" />}
       {children}
     </div>
   );
@@ -124,109 +72,186 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 // --- Business profile ------------------------------------------------------
 
-function BusinessSection({ onSave, saved }: { onSave: () => void; saved: boolean }) {
-  const [form, setForm] = useState(businessProfileDefaults);
-  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
+type BusinessForm = { name: string; currency: string; phone: string; email: string; address: string; taxId: string; logoUrl: string | null };
+const EMPTY_BUSINESS: BusinessForm = { name: "", currency: "GHS", phone: "", email: "", address: "", taxId: "", logoUrl: null };
+
+function BusinessSection() {
+  const setBusiness = useBusinessStore((s) => s.set);
+  const [form, setForm] = useState<BusinessForm>(EMPTY_BUSINESS);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch("/api/business");
+        if (res.ok) {
+          const { business } = await res.json();
+          setForm({
+            name: business.name ?? "", currency: business.currency ?? "GHS",
+            phone: business.phone ?? "", email: business.email ?? "",
+            address: business.address ?? "", taxId: business.taxId ?? "", logoUrl: business.logoUrl ?? null,
+          });
+        } else {
+          setMsg({ tone: "error", text: "Couldn't load the business profile." });
+        }
+      } catch {
+        setMsg({ tone: "error", text: "Couldn't reach the server." });
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+
+  const set = (k: keyof BusinessForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  function onLogo(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1_048_576) { setMsg({ tone: "error", text: "Please choose an image under 1 MB." }); return; }
+    const reader = new FileReader();
+    reader.onload = () => setForm((f) => ({ ...f, logoUrl: reader.result as string }));
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  }
+
+  async function save() {
+    setSaving(true); setMsg(null);
+    try {
+      const res = await fetch("/api/business", {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) { setMsg({ tone: "error", text: data?.error ?? "Could not save." }); return; }
+      const b = data.business;
+      setBusiness({ name: b.name, currency: b.currency, logo: b.logoUrl ?? null });
+      const auth = useAuthStore.getState();
+      if (auth.user) auth.setSession({ ...auth.user, businessName: b.name }, auth.token ?? "");
+      setMsg({ tone: "success", text: "Saved. Changes apply across the app." });
+    } catch {
+      setMsg({ tone: "error", text: "Couldn't reach the server." });
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const initials = form.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 
+  if (loading) return <Card className="flex items-center justify-center p-12"><Loader2 className="size-5 animate-spin text-muted-foreground" /></Card>;
+
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Business profile</CardTitle>
-      </CardHeader>
+      <CardHeader><CardTitle>Business profile</CardTitle></CardHeader>
       <CardContent className="space-y-5">
         <div className="flex items-center gap-4">
-          <div className="flex size-16 items-center justify-center rounded-xl bg-brand/10 text-xl font-semibold text-brand">
-            {initials || "?"}
+          <div className="flex size-16 items-center justify-center overflow-hidden rounded-xl bg-brand/10 text-xl font-semibold text-brand">
+            {form.logoUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={form.logoUrl} alt="Logo" className="size-full object-cover" />
+            ) : (initials || "?")}
           </div>
           <div>
-            <Button variant="outline" size="sm">
-              <Upload className="size-4" /> Upload logo
-            </Button>
-            <p className="mt-1.5 text-xs text-muted-foreground">PNG or SVG, up to 1MB.</p>
+            <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" onChange={onLogo} className="hidden" />
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Upload logo</Button>
+              {form.logoUrl && <Button variant="ghost" size="sm" onClick={() => setForm((f) => ({ ...f, logoUrl: null }))}>Remove</Button>}
+            </div>
+            <p className="mt-1.5 text-xs text-muted-foreground">PNG, SVG, JPG or WebP, up to 1MB.</p>
           </div>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Business name">
-            <Input value={form.name} onChange={set("name")} />
-          </Field>
-          <Field label="Phone">
-            <Input value={form.phone} onChange={set("phone")} />
-          </Field>
-          <Field label="Email">
-            <Input type="email" value={form.email} onChange={set("email")} />
-          </Field>
-          <Field label="Tax ID">
-            <Input value={form.taxId} onChange={set("taxId")} />
-          </Field>
-          <div className="sm:col-span-2">
-            <Field label="Address">
-              <textarea
-                value={form.address}
-                onChange={set("address")}
-                rows={2}
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30"
-              />
-            </Field>
+          <div className="space-y-1.5"><Label>Business name</Label><Input value={form.name} onChange={set("name")} /></div>
+          <div className="space-y-1.5"><Label>Phone</Label><Input value={form.phone} onChange={set("phone")} /></div>
+          <div className="space-y-1.5"><Label>Email</Label><Input type="email" value={form.email} onChange={set("email")} /></div>
+          <div className="space-y-1.5"><Label>Tax ID</Label><Input value={form.taxId} onChange={set("taxId")} /></div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label>Address</Label>
+            <textarea value={form.address} onChange={set("address")} rows={2}
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30" />
           </div>
-          <Field label="Currency">
+          <div className="space-y-1.5">
+            <Label>Currency</Label>
             <select value={form.currency} onChange={set("currency")} className={selectClass}>
-              {CURRENCIES.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
+              {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
-          </Field>
+          </div>
         </div>
       </CardContent>
-      <SaveBar onSave={onSave} saved={saved} />
+      <div className="flex items-center justify-end gap-3 border-t border-border p-4">
+        {msg && <Banner tone={msg.tone}>{msg.text}</Banner>}
+        <Button onClick={save} disabled={saving}>{saving && <Loader2 className="size-4 animate-spin" />} Save changes</Button>
+      </div>
     </Card>
   );
 }
 
-// --- Team & roles ----------------------------------------------------------
+// --- Team & users ----------------------------------------------------------
+
+interface TeamUser {
+  id: string; name: string; email: string; role: Role;
+  isActive: boolean; lastLoginAt: string | null; createdAt: string;
+}
 
 function TeamSection() {
-  const [members, setMembers] = useState(teamMembers);
+  const meId = useAuthStore((s) => s.user?.id);
+  const [users, setUsers] = useState<TeamUser[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [editing, setEditing] = useState<TeamUser | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
 
-  function changeRole(id: string, role: string) {
-    setMembers((m) => m.map((u) => (u.id === id ? { ...u, role } : u)));
-  }
-  function remove(id: string) {
-    setMembers((m) => m.filter((u) => u.id !== id));
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch("/api/users");
+      if (res.ok) { const { users } = await res.json(); setUsers(users); }
+      else setMsg({ tone: "error", text: "Couldn't load users." });
+    } catch { setMsg({ tone: "error", text: "Couldn't reach the server." }); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function remove(id: string) {
+    setMsg(null);
+    const res = await fetch(`/api/users/${id}`, { method: "DELETE" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) { setMsg({ tone: "error", text: data?.error ?? "Could not delete." }); return; }
+    setConfirmId(null);
+    setMsg({ tone: "success", text: "User removed." });
+    load();
   }
 
   return (
     <Card>
       <CardHeader className="flex-row items-center justify-between">
         <div>
-          <CardTitle>Team & roles</CardTitle>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {members.length} member(s). Roles control which modules each person can access.
-          </p>
+          <CardTitle>Team & users</CardTitle>
+          <p className="mt-1 text-sm text-muted-foreground">{users.length} member(s). Create a login and share the email + password with each person.</p>
         </div>
-        <Button size="sm">
-          <Plus className="size-4" /> Invite member
-        </Button>
+        <Button size="sm" onClick={() => setAdding(true)}><Plus className="size-4" /> Add user</Button>
       </CardHeader>
       <CardContent className="p-0">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <th className="px-5 py-3 font-medium">Member</th>
-                <th className="px-5 py-3 font-medium">Role</th>
-                <th className="px-5 py-3 font-medium">Status</th>
-                <th className="px-5 py-3 font-medium">Last active</th>
-                <th className="px-5 py-3"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {members.map((u) => {
-                const meta = ROLE_META[u.role as Role] ?? ROLE_META.CASHIER;
-                return (
+        {msg && <div className="px-5 pt-4"><Banner tone={msg.tone}>{msg.text}</Banner></div>}
+        {loading ? (
+          <div className="flex justify-center p-12"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
+                  <th className="px-5 py-3 font-medium">Member</th>
+                  <th className="px-5 py-3 font-medium">Role</th>
+                  <th className="px-5 py-3 font-medium">Status</th>
+                  <th className="px-5 py-3 font-medium">Last login</th>
+                  <th className="px-5 py-3"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((u) => (
                   <tr key={u.id} className="border-b border-border/60 last:border-0 hover:bg-muted/40">
                     <td className="px-5 py-3">
                       <div className="flex items-center gap-3">
@@ -234,226 +259,142 @@ function TeamSection() {
                           {u.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}
                         </div>
                         <div>
-                          <p className="font-medium">{u.name}</p>
+                          <p className="font-medium">{u.name}{u.id === meId && <span className="ml-1 text-xs text-muted-foreground">(you)</span>}</p>
                           <p className="text-xs text-muted-foreground">{u.email}</p>
                         </div>
                       </div>
                     </td>
+                    <td className="px-5 py-3"><Badge variant="muted">{ROLE_LABEL[u.role]}</Badge></td>
+                    <td className="px-5 py-3"><Badge variant={u.isActive ? "success" : "warning"}>{u.isActive ? "Active" : "Disabled"}</Badge></td>
+                    <td className="px-5 py-3 text-muted-foreground">{u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : "—"}</td>
                     <td className="px-5 py-3">
-                      <select
-                        value={u.role}
-                        onChange={(e) => changeRole(u.id, e.target.value)}
-                        className="h-8 rounded-md border border-input bg-background px-2 text-xs outline-none focus:border-brand"
-                      >
-                        {Object.keys(ROLE_META).map((r) => (
-                          <option key={r} value={r}>{ROLE_META[r as Role].label}</option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="px-5 py-3">
-                      <Badge variant={u.status === "active" ? "success" : "warning"}>
-                        {u.status === "active" ? "Active" : "Invited"}
-                      </Badge>
-                    </td>
-                    <td className="px-5 py-3 text-muted-foreground">{u.lastActive}</td>
-                    <td className="px-5 py-3 text-right">
-                      <button
-                        onClick={() => remove(u.id)}
-                        className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                        aria-label={`Remove ${u.name}`}
-                      >
-                        <Trash2 className="size-4" />
-                      </button>
+                      <div className="flex items-center justify-end gap-1">
+                        <button onClick={() => setEditing(u)} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={`Edit ${u.name}`}><Pencil className="size-4" /></button>
+                        {u.id !== meId && (
+                          confirmId === u.id ? (
+                            <span className="flex items-center gap-1">
+                              <button onClick={() => remove(u.id)} className="rounded-md bg-destructive/10 px-2 py-1 text-xs font-medium text-destructive">Confirm</button>
+                              <button onClick={() => setConfirmId(null)} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted">Cancel</button>
+                            </span>
+                          ) : (
+                            <button onClick={() => setConfirmId(u.id)} className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive" aria-label={`Delete ${u.name}`}><Trash2 className="size-4" /></button>
+                          )
+                        )}
+                      </div>
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <p className="ml-1 inline-flex items-center gap-1.5 px-5 py-3 text-xs text-muted-foreground">
-          <ShieldAlert className="size-3.5" />
-          Role badge colors mirror the sidebar access rules defined in nav-config.ts.
-        </p>
-      </CardContent>
-    </Card>
-  );
-}
-
-// --- Tax & currency --------------------------------------------------------
-
-function TaxSection({ onSave, saved }: { onSave: () => void; saved: boolean }) {
-  const [currency, setCurrency] = useState("GHS");
-  const [taxRate, setTaxRate] = useState("3");
-  const [inclusive, setInclusive] = useState(false);
-  const [lowStock, setLowStock] = useState("10");
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Tax & currency</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-5">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Default currency">
-            <select value={currency} onChange={(e) => setCurrency(e.target.value)} className={selectClass}>
-              {CURRENCIES.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Sales tax / VAT rate (%)">
-            <Input type="number" min={0} step="0.1" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
-          </Field>
-          <Field label="Default low-stock threshold">
-            <Input type="number" min={0} value={lowStock} onChange={(e) => setLowStock(e.target.value)} />
-          </Field>
-        </div>
-
-        <div className="flex items-center justify-between rounded-lg border border-border p-4">
-          <div>
-            <p className="text-sm font-medium">Prices include tax</p>
-            <p className="text-sm text-muted-foreground">
-              When on, the tax portion is calculated out of the listed price rather than added on top.
-            </p>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <Switch checked={inclusive} onChange={setInclusive} />
-        </div>
+        )}
       </CardContent>
-      <SaveBar onSave={onSave} saved={saved} />
+
+      <UserDrawer
+        open={adding} mode="add" onClose={() => setAdding(false)}
+        onDone={(text) => { setAdding(false); setMsg({ tone: "success", text }); load(); }}
+      />
+      <UserDrawer
+        open={!!editing} mode="edit" user={editing} onClose={() => setEditing(null)}
+        onDone={(text) => { setEditing(null); setMsg({ tone: "success", text }); load(); }}
+      />
     </Card>
   );
 }
 
-// --- Notifications ---------------------------------------------------------
+function UserDrawer({
+  open, mode, user, onClose, onDone,
+}: {
+  open: boolean; mode: "add" | "edit"; user?: TeamUser | null; onClose: () => void; onDone: (msg: string) => void;
+}) {
+  const blank = { name: "", email: "", password: "", role: "CASHIER" as Role };
+  const [form, setForm] = useState(blank);
+  const [active, setActive] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
 
-function NotificationsSection({ onSave, saved }: { onSave: () => void; saved: boolean }) {
-  const [prefs, setPrefs] = useState({
-    lowStock: true,
-    dailySummary: true,
-    newSale: false,
-    syncFailure: true,
-    weeklyReport: false,
-  });
-  const toggle = (k: keyof typeof prefs) => (v: boolean) => setPrefs((p) => ({ ...p, [k]: v }));
+  useEffect(() => {
+    if (!open) return;
+    setErr("");
+    if (mode === "edit" && user) {
+      setForm({ name: user.name, email: user.email, password: "", role: user.role });
+      setActive(user.isActive);
+    } else {
+      setForm(blank); setActive(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, user, mode]);
 
-  const rows: { key: keyof typeof prefs; title: string; desc: string }[] = [
-    { key: "lowStock", title: "Low-stock alerts", desc: "Notify when a product reaches its reorder level." },
-    { key: "dailySummary", title: "Daily sales summary", desc: "A morning email with yesterday's totals." },
-    { key: "newSale", title: "New sale alerts", desc: "Ping on every completed sale (useful for owners)." },
-    { key: "syncFailure", title: "Sync failure alerts", desc: "Warn when offline changes fail to sync." },
-    { key: "weeklyReport", title: "Weekly report email", desc: "Send the sales & inventory report every Monday." },
-  ];
+  async function submit() {
+    setErr("");
+    if (!form.name.trim()) return setErr("Name is required.");
+    if (!form.email.trim()) return setErr("Email is required.");
+    if (mode === "add" && form.password.length < 6) return setErr("Password must be at least 6 characters.");
+    if (mode === "edit" && form.password && form.password.length < 6) return setErr("New password must be at least 6 characters.");
 
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Notifications</CardTitle>
-      </CardHeader>
-      <CardContent className="divide-y divide-border">
-        {rows.map((r) => (
-          <div key={r.key} className="flex items-center justify-between py-4 first:pt-0 last:pb-0">
-            <div className="pr-4">
-              <p className="text-sm font-medium">{r.title}</p>
-              <p className="text-sm text-muted-foreground">{r.desc}</p>
-            </div>
-            <Switch checked={prefs[r.key]} onChange={toggle(r.key)} />
-          </div>
-        ))}
-      </CardContent>
-      <SaveBar onSave={onSave} saved={saved} />
-    </Card>
-  );
-}
-
-// --- Data & backup ---------------------------------------------------------
-
-function DataSection() {
-  const [autoBackup, setAutoBackup] = useState(true);
-  const [frequency, setFrequency] = useState("daily");
-  const [clearing, setClearing] = useState(false);
-
-  function exportProducts() {
-    downloadCSV(
-      "products-export",
-      ["Name", "SKU", "Category", "Cost", "Price", "Quantity"],
-      products.map((p) => [p.name, p.sku, p.category, p.costPrice, p.sellingPrice, p.quantity])
-    );
-  }
-
-  async function clearCache() {
-    if (!confirm("Clear the local offline cache? Unsynced changes will be lost.")) return;
-    setClearing(true);
+    setSaving(true);
     try {
-      const { getDB } = await import("@/lib/offline/db");
-      await getDB().delete();
+      let res: Response;
+      if (mode === "add") {
+        res = await fetch("/api/users", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: form.name.trim(), email: form.email.trim(), password: form.password, role: form.role }),
+        });
+      } else {
+        const body: Record<string, unknown> = { name: form.name.trim(), email: form.email.trim(), role: form.role, isActive: active };
+        if (form.password) body.password = form.password;
+        res = await fetch(`/api/users/${user!.id}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        });
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok) { setErr(data?.error ?? "Could not save."); return; }
+      onDone(mode === "add" ? "User created. Share the email and password with them." : "User updated.");
     } catch {
-      /* no-op in the starter */
+      setErr("Couldn't reach the server.");
     } finally {
-      setClearing(false);
-      alert("Offline cache cleared.");
+      setSaving(false);
     }
   }
 
   return (
-    <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Backups</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="flex items-center justify-between rounded-lg border border-border p-4">
-            <div>
-              <p className="text-sm font-medium">Automatic backups</p>
-              <p className="text-sm text-muted-foreground">
-                Back up your database to cloud storage on a schedule.
-              </p>
-            </div>
-            <Switch checked={autoBackup} onChange={setAutoBackup} />
-          </div>
-
-          <Field label="Backup frequency">
-            <select
-              value={frequency}
-              onChange={(e) => setFrequency(e.target.value)}
-              disabled={!autoBackup}
-              className={cn(selectClass, "sm:max-w-xs", !autoBackup && "opacity-50")}
-            >
-              <option value="hourly">Hourly</option>
-              <option value="daily">Daily</option>
-              <option value="weekly">Weekly</option>
-            </select>
-          </Field>
-
-          <div>
-            <Button variant="outline" onClick={exportProducts}>
-              <Database className="size-4" /> Export products (CSV)
-            </Button>
-            <p className="mt-1.5 text-xs text-muted-foreground">
-              Demo export. Wire this to a full server-side database dump in production.
-            </p>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card className="border-destructive/30">
-        <CardHeader>
-          <CardTitle className="text-destructive">Danger zone</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
-            <div>
-              <p className="text-sm font-medium">Clear local offline cache</p>
-              <p className="text-sm text-muted-foreground">
-                Removes the on-device IndexedDB store. Synced data on the server is not affected.
-              </p>
-            </div>
-            <Button variant="destructive" onClick={clearCache} disabled={clearing}>
-              <Trash2 className="size-4" /> {clearing ? "Clearing…" : "Clear cache"}
+    <Drawer open={open} onClose={onClose}
+      title={mode === "add" ? "Add user" : "Edit user"}
+      subtitle={mode === "add" ? "Create a login for a teammate" : user?.email}
+      footer={
+        <div className="space-y-2">
+          {err && <p className="text-xs text-destructive">{err}</p>}
+          <div className="flex gap-2">
+            <Button variant="outline" className="flex-1" onClick={onClose}>Cancel</Button>
+            <Button className="flex-1" onClick={submit} disabled={saving}>
+              {saving && <Loader2 className="size-4 animate-spin" />}{mode === "add" ? "Create user" : "Save changes"}
             </Button>
           </div>
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        <div className="space-y-1.5"><Label>Full name</Label><Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} /></div>
+        <div className="space-y-1.5"><Label>Email</Label><Input type="email" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} /></div>
+        <div className="space-y-1.5">
+          <Label>Role</Label>
+          <select value={form.role} onChange={(e) => setForm((f) => ({ ...f, role: e.target.value as Role }))} className={inputCls}>
+            {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+          </select>
+        </div>
+        <div className="space-y-1.5">
+          <Label>{mode === "add" ? "Temporary password" : "Reset password (optional)"}</Label>
+          <Input type="text" value={form.password} placeholder={mode === "add" ? "At least 6 characters" : "Leave blank to keep current"}
+            onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} />
+          <p className="text-xs text-muted-foreground">The user signs in with their email and this password, and can be given a new one here anytime.</p>
+        </div>
+        {mode === "edit" && (
+          <div className="flex items-center justify-between rounded-lg border border-border p-3">
+            <div><p className="text-sm font-medium">Active</p><p className="text-xs text-muted-foreground">Turn off to block sign-in without deleting.</p></div>
+            <Switch checked={active} onChange={setActive} />
+          </div>
+        )}
+      </div>
+    </Drawer>
   );
 }

@@ -1,12 +1,13 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { getCurrency } from "@/store/business-store";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-/** Format a number as currency. Defaults to Ghana Cedi. */
-export function formatCurrency(value: number, currency = "GHS", locale = "en-GH") {
+/** Format a number as currency. Defaults to the business's configured currency. */
+export function formatCurrency(value: number, currency = getCurrency(), locale = "en-GH") {
   try {
     return new Intl.NumberFormat(locale, {
       style: "currency",

@@ -5,45 +5,20 @@ import { useRouter } from "next/navigation";
 import { Boxes, Loader2, Lock, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/store/auth-store";
-import type { Role } from "@/types";
-
-const DEMO_ROLES: { role: Role; label: string }[] = [
-  { role: "BUSINESS_OWNER", label: "Business Owner" },
-  { role: "MANAGER", label: "Manager" },
-  { role: "CASHIER", label: "Cashier" },
-  { role: "ACCOUNTANT", label: "Accountant" },
-];
 
 export default function LoginPage() {
   const router = useRouter();
   const setSession = useAuthStore((s) => s.setSession);
-  const [email, setEmail] = useState("owner@demo.shop");
-  const [password, setPassword] = useState("demo1234");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  function enter(role: Role, name: string, mail: string) {
-    setSession(
-      {
-        id: "demo-user",
-        name,
-        email: mail,
-        role,
-        businessId: "demo-business",
-        businessName: "Demo Shop",
-      },
-      "demo-token"
-    );
-    router.replace("/dashboard");
-  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      // Real path: hit the API. In the starter this route returns 501 until a
-      // database + users exist, so we fall back to a demo session below.
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -55,10 +30,14 @@ export default function LoginPage() {
         router.replace("/dashboard");
         return;
       }
-      // Fallback so the starter is usable with no backend.
-      enter("BUSINESS_OWNER", "Demo Owner", email);
+      if (res.status === 501) {
+        setError("The database isn't connected yet. Set DATABASE_URL and run the setup, then try again.");
+      } else {
+        const data = await res.json().catch(() => null);
+        setError(data?.error ?? "Invalid email or password.");
+      }
     } catch {
-      enter("BUSINESS_OWNER", "Demo Owner", email);
+      setError("Couldn't reach the server. Check your connection and try again.");
     } finally {
       setLoading(false);
     }
@@ -72,7 +51,7 @@ export default function LoginPage() {
           <div className="flex size-9 items-center justify-center rounded-lg bg-brand text-brand-foreground">
             <Boxes className="size-5" />
           </div>
-          <span className="text-lg font-semibold">BusinessFlow</span>
+          <span className="text-lg font-semibold">Canada&apos;s Ventures</span>
         </div>
 
         <div className="max-w-md">
@@ -83,23 +62,9 @@ export default function LoginPage() {
             Inventory, point of sale, and finances that keep working offline and sync the moment
             you reconnect.
           </p>
-          <div className="mt-8 grid grid-cols-3 gap-4 text-sm">
-            <div>
-              <p className="text-2xl font-semibold text-brand">100%</p>
-              <p className="text-sidebar-muted">Offline-ready</p>
-            </div>
-            <div>
-              <p className="text-2xl font-semibold text-brand">5</p>
-              <p className="text-sidebar-muted">User roles</p>
-            </div>
-            <div>
-              <p className="text-2xl font-semibold text-brand">Real-time</p>
-              <p className="text-sidebar-muted">Sync status</p>
-            </div>
-          </div>
         </div>
 
-        <p className="text-xs text-sidebar-muted">© {new Date().getFullYear()} BusinessFlow ERP</p>
+        <p className="text-xs text-sidebar-muted">© {new Date().getFullYear()} Canada&apos;s Ventures</p>
       </div>
 
       {/* Form panel */}
@@ -109,81 +74,48 @@ export default function LoginPage() {
             <div className="mb-3 flex size-10 items-center justify-center rounded-lg bg-brand text-brand-foreground">
               <Boxes className="size-5" />
             </div>
-            <h2 className="text-xl font-semibold">BusinessFlow</h2>
+            <h2 className="text-xl font-semibold">Canada&apos;s Ventures</h2>
           </div>
 
           <h2 className="text-2xl font-semibold tracking-tight">Sign in</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Welcome back. Enter your details to continue.
+            Enter the credentials provided by your administrator.
           </p>
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             <div>
-              <label htmlFor="email" className="mb-1.5 block text-sm font-medium">
-                Email
-              </label>
+              <label htmlFor="email" className="mb-1.5 block text-sm font-medium">Email</label>
               <div className="relative">
                 <Mail className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <input
-                  id="email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@canadasventures.com"
                   className="h-10 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30"
-                  required
+                  required autoComplete="email"
                 />
               </div>
             </div>
 
             <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <label htmlFor="password" className="text-sm font-medium">
-                  Password
-                </label>
-                <button type="button" className="text-xs text-brand hover:underline">
-                  Forgot password?
-                </button>
-              </div>
+              <label htmlFor="password" className="mb-1.5 block text-sm font-medium">Password</label>
               <div className="relative">
                 <Lock className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <input
-                  id="password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
                   className="h-10 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30"
-                  required
+                  required autoComplete="current-password"
                 />
               </div>
             </div>
 
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
 
             <Button type="submit" className="h-10 w-full" disabled={loading}>
               {loading && <Loader2 className="size-4 animate-spin" />}
               Sign in
             </Button>
           </form>
-
-          <div className="mt-6">
-            <div className="relative mb-4 text-center">
-              <span className="relative z-10 bg-background px-3 text-xs text-muted-foreground">
-                or explore a demo role
-              </span>
-              <div className="absolute inset-x-0 top-1/2 h-px bg-border" />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {DEMO_ROLES.map((r) => (
-                <button
-                  key={r.role}
-                  onClick={() => enter(r.role, `Demo ${r.label}`, `${r.role.toLowerCase()}@demo.shop`)}
-                  className="rounded-lg border border-input px-3 py-2 text-sm font-medium transition-colors hover:border-brand hover:bg-brand/5 hover:text-brand"
-                >
-                  {r.label}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       </div>
     </div>
