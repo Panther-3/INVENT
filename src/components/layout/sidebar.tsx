@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Boxes, X } from "lucide-react";
 import { navItems } from "./nav-config";
+import { can } from "@/lib/permissions";
 import { useAuthStore } from "@/store/auth-store";
 import { useUIStore } from "@/store/ui-store";
 import { cn } from "@/lib/utils";
@@ -12,9 +13,9 @@ export function Sidebar() {
   const pathname = usePathname();
   const role = useAuthStore((s) => s.user?.role);
   const businessName = useAuthStore((s) => s.user?.businessName);
-  const { sidebarOpen, setSidebar, sidebarCollapsed: collapsed } = useUIStore();
+  const { sidebarOpen, setSidebar } = useUIStore();
 
-  const visible = navItems.filter((i) => !i.roles || (role && i.roles.includes(role)));
+  const visible = navItems.filter((i) => can(role, i.permission));
 
   return (
     <>
@@ -29,16 +30,15 @@ export function Sidebar() {
 
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-64 flex-col bg-sidebar text-sidebar-foreground transition-all duration-200 lg:static lg:translate-x-0",
-          sidebarOpen ? "translate-x-0" : "-translate-x-full",
-          collapsed ? "lg:w-16" : "lg:w-64"
+          "fixed inset-y-0 left-0 z-40 flex w-64 flex-col bg-sidebar text-sidebar-foreground transition-transform duration-200 lg:static lg:translate-x-0",
+          sidebarOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
-        <div className={cn("flex h-16 items-center gap-2.5 border-b border-sidebar-border px-5", collapsed && "lg:justify-center lg:px-0")}>
+        <div className="flex h-16 items-center gap-2.5 border-b border-sidebar-border px-5">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand text-brand-foreground">
-            <Boxes className="size-5" />
+           
           </div>
-          <div className={cn("min-w-0 flex-1", collapsed && "lg:hidden")}>
+          <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-semibold leading-tight">BusinessFlow</p>
             <p className="truncate text-xs text-sidebar-muted" title={businessName ?? "ERP"}>
               {businessName ?? "ERP"}
@@ -61,24 +61,21 @@ export function Sidebar() {
               <Link
                 key={item.href}
                 href={item.href}
-                onClick={() => setSidebar(false)}
-                title={collapsed ? item.label : undefined}
                 className={cn(
                   "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                  collapsed && "lg:justify-center lg:gap-0 lg:px-0",
                   active
                     ? "bg-sidebar-accent text-sidebar-foreground"
                     : "text-sidebar-muted hover:bg-sidebar-accent/60 hover:text-sidebar-foreground"
                 )}
               >
-                <Icon className={cn("size-[18px] shrink-0", active && "text-brand")} />
-                <span className={cn(collapsed && "lg:hidden")}>{item.label}</span>
+                <Icon className={cn("size-[18px]", active && "text-brand")} />
+                {item.label}
               </Link>
             );
           })}
         </nav>
 
-        <div className={cn("border-t border-sidebar-border p-4 text-xs text-sidebar-muted", collapsed && "lg:hidden")}>
+        <div className="border-t border-sidebar-border p-4 text-xs text-sidebar-muted">
           <p>v0.1.0 · Starter</p>
         </div>
       </aside>

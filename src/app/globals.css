@@ -11,8 +11,8 @@
     --card-foreground: 222 47% 11%;
 
     /* Brand — emerald "money / growth" */
-    --brand: 160 84% 39%;
-    --brand-foreground: 0 0% 100%;
+--brand: 174 72% 36%;
+--ring: 174 72% 36%;
 
     --primary: 222 47% 11%;
     --primary-foreground: 210 20% 98%;
@@ -38,11 +38,11 @@
     --ring: 160 84% 39%;
 
     /* Sidebar — deep slate */
-    --sidebar: 222 47% 11%;
-    --sidebar-foreground: 210 20% 98%;
-    --sidebar-muted: 215 20% 65%;
-    --sidebar-accent: 217 33% 17%;
-    --sidebar-border: 217 33% 20%;
+--sidebar: 185 60% 14%;
+--sidebar-foreground: 180 30% 96%;
+--sidebar-muted: 185 20% 70%;
+--sidebar-accent: 184 45% 22%;
+--sidebar-border: 184 35% 24%;
 
     --radius: 0.625rem;
   }

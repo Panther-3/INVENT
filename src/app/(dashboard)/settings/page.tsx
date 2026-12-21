@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Building2, Users, Check, Plus, Trash2, Upload, Pencil, Loader2, AlertCircle,
+  Building2, Users, ShieldCheck, Check, Plus, Trash2, Upload, Pencil, Loader2, AlertCircle, Minus,
 } from "lucide-react";
+import {
+  ROLE_PERMISSIONS, ALL_ROLES, ROLE_LABELS as PERM_ROLE_LABELS, PERMISSION_LABELS,
+} from "@/lib/permissions";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,10 +19,11 @@ import { useBusinessStore } from "@/store/business-store";
 import { cn } from "@/lib/utils";
 import type { Role } from "@/types";
 
-type Section = "business" | "team";
+type Section = "business" | "team" | "roles";
 const SECTIONS: { value: Section; label: string; icon: typeof Building2 }[] = [
   { value: "business", label: "Business", icon: Building2 },
   { value: "team", label: "Team & users", icon: Users },
+  { value: "roles", label: "Roles & permissions", icon: ShieldCheck },
 ];
 
 const CURRENCIES = ["GHS", "NGN", "USD", "EUR", "GBP", "KES", "ZAR"];
@@ -53,7 +57,9 @@ export default function SettingsPage() {
           })}
         </nav>
         <div className="min-w-0">
-          {section === "business" ? <BusinessSection /> : <TeamSection />}
+          {section === "business" && <BusinessSection />}
+          {section === "team" && <TeamSection />}
+          {section === "roles" && <RolesSection />}
         </div>
       </div>
     </div>
@@ -396,5 +402,63 @@ function UserDrawer({
         )}
       </div>
     </Drawer>
+  );
+}
+
+// --- Roles & permissions (read-only matrix) --------------------------------
+
+function RolesSection() {
+  let lastGroup = "";
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Roles &amp; permissions</CardTitle>
+        <p className="mt-1 text-sm text-muted-foreground">
+          What each role can see and do. Assign a role to each user in <span className="font-medium">Team &amp; users</span>.
+        </p>
+      </CardHeader>
+      <CardContent className="p-0">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
+                <th className="px-5 py-3 text-left font-medium">Permission</th>
+                {ALL_ROLES.map((r) => (
+                  <th key={r} className="px-3 py-3 text-center font-medium">{PERM_ROLE_LABELS[r]}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {PERMISSION_LABELS.map((row) => {
+                const showGroup = row.group !== lastGroup;
+                lastGroup = row.group;
+                return (
+                  <tr key={row.permission} className="border-b border-border/60 last:border-0 hover:bg-muted/40">
+                    <td className="px-5 py-2.5">
+                      {showGroup && <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{row.group}</div>}
+                      <div>{row.label}</div>
+                    </td>
+                    {ALL_ROLES.map((r) => {
+                      const has = ROLE_PERMISSIONS[r].includes(row.permission);
+                      return (
+                        <td key={r} className="px-3 py-2.5 text-center">
+                          {has
+                            ? <Check className="mx-auto size-4 text-success" />
+                            : <Minus className="mx-auto size-4 text-muted-foreground/40" />}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className="border-t border-border px-5 py-3 text-xs text-muted-foreground">
+          These are enforced in three places: the sidebar hides pages a role can&apos;t open, the app blocks direct
+          navigation to them, and the server rejects unauthorized actions.
+        </p>
+      </CardContent>
+    </Card>
   );
 }

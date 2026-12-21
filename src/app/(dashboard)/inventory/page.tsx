@@ -10,11 +10,22 @@ import { ProductFormDrawer } from "@/components/inventory/add-product-drawer";
 import { formatCurrency, formatNumber, downloadCSV } from "@/lib/utils";
 import type { Product } from "@/types";
 
+type StatusFilter = "all" | "in" | "low" | "out";
+
+// Stock status for a product: catalogue items (unknown stock) stand apart.
+function statusOf(p: Product): "catalogue" | "in" | "low" | "out" {
+  if (!p.stockKnown) return "catalogue";
+  if (p.quantity <= 0) return "out";
+  if (p.quantity <= p.reorderLevel) return "low";
+  return "in";
+}
+
 export default function InventoryPage() {
   const products = useProductsStore((s) => s.products);
   const removeProduct = useProductsStore((s) => s.removeProduct);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
+  const [status, setStatus] = useState<StatusFilter>("all");
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
 
@@ -25,17 +36,16 @@ export default function InventoryPage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return products.filter(
-      (p) =>
-        (category === "All" || p.category === category) &&
-        (!q ||
-          p.name.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q) ||
-          (p.brand ?? "").toLowerCase().includes(q) ||
-          (p.specifications ?? "").toLowerCase().includes(q))
-    );
-  }, [products, query, category]);
+    return products.filter((p) => {
+      if (category !== "All" && p.category !== category) return false;
+      if (status !== "all" && statusOf(p) !== status) return false;
+      if (q) {
+        const hay = `${p.name} ${p.sku} ${p.category} ${p.brand ?? ""} ${p.specifications ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [products, query, category, status]);
 
   const unpriced = products.filter((p) => p.sellingPrice <= 0).length;
   const lowStock = products.filter((p) => p.stockKnown && p.quantity <= p.reorderLevel).length;
@@ -110,6 +120,16 @@ export default function InventoryPage() {
             {productCategories.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
+          </select>
+          <select
+            value={status}
+            onChange={(e) => setStatus(e.target.value as StatusFilter)}
+            className="h-9 rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-brand"
+          >
+            <option value="all">All statuses</option>
+            <option value="in">In stock</option>
+            <option value="low">Low stock</option>
+            <option value="out">Out of stock</option>
           </select>
           <span className="ml-auto text-xs text-muted-foreground">{formatNumber(filtered.length)} shown</span>
         </div>
@@ -188,7 +208,7 @@ export default function InventoryPage() {
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={12} className="px-5 py-12 text-center text-muted-foreground">
-                    No products match your search.
+                    No products match your filters.
                   </td>
                 </tr>
               )}
