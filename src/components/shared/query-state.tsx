@@ -1,10 +1,25 @@
 "use client";
 
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, CloudOff, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useOnline } from "@/hooks/use-online";
 
 /** Shown in place of figures while they load, or when they can't be read. Never shows made-up zeros. */
 export function QueryState({ error, onRetry }: { error: Error | null; onRetry: () => void }) {
+  const online = useOnline();
+  if (!error && !online) {
+    return (
+      <div className="flex flex-col items-center gap-3 rounded-xl border border-border py-16 text-center">
+        <CloudOff className="size-6 text-muted-foreground" />
+        <div>
+          <p className="font-medium">Not saved on this device</p>
+          <p className="mx-auto mt-1 max-w-md px-4 text-sm text-muted-foreground">
+            These figures load when the connection returns.
+          </p>
+        </div>
+      </div>
+    );
+  }
   if (!error) {
     return (
       <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Boxes, X, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { navItems } from "./nav-config";
+import { useOfflineState, type OfflineState } from "@/lib/offline/app-cache";
 import { can } from "@/lib/permissions";
 import { useAuthStore } from "@/store/auth-store";
 import { useUIStore } from "@/store/ui-store";
@@ -11,7 +12,17 @@ import { useBusinessStore } from "@/store/business-store";
 import { APP_NAME } from "@/lib/brand";
 import { cn } from "@/lib/utils";
 
+// Whether this device can open the app without a connection.
+const OFFLINE_NOTE: Record<OfflineState, string> = {
+  checking: "",
+  ready: "Ready to work offline",
+  saving: "Saving for offline use…",
+  unavailable: "Offline: keep this tab open",
+  off: "",
+};
+
 export function Sidebar() {
+  const offline = useOfflineState((s) => s.state);
   const pathname = usePathname();
   const role = useAuthStore((s) => s.user?.role);
   const sessionBusinessName = useAuthStore((s) => s.user?.businessName);
@@ -59,14 +70,17 @@ export function Sidebar() {
           {/* The logo saved in Settings; the default mark when there isn't one. */}
           <div
             className={cn(
-              "flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg",
-              logo ? "bg-white p-0.5" : profileLoaded ? "bg-brand text-brand-foreground" : "bg-sidebar-accent"
+              "flex shrink-0 items-center justify-center overflow-hidden rounded-lg",
+              // The picture fills the tile edge to edge and is never cut off. A wide logo
+              // gets a little more room, as long as the app name still fits.
+              logo ? "h-10 min-w-10 bg-white" : "size-9",
+              logo ? "" : profileLoaded ? "bg-brand text-brand-foreground" : "bg-sidebar-accent"
             )}
             title={businessName ?? undefined}
           >
             {logo ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={logo} alt={businessName ? `${businessName} logo` : "Logo"} className="size-full object-contain" />
+              <img src={logo} alt={businessName ? `${businessName} logo` : "Logo"} className={cn("h-10 w-auto max-w-14 object-contain", collapsed && "lg:max-w-10")} />
             ) : profileLoaded ? (
               <Boxes className="size-5" />
             ) : null}
@@ -132,7 +146,7 @@ export function Sidebar() {
             <span className={cn(collapsed && "lg:hidden")}>Collapse</span>
           </button>
           <p className={cn("px-1 pt-2 text-xs text-sidebar-muted", collapsed && "lg:hidden")}>
-            v0.1.0
+            v0.1.0{OFFLINE_NOTE[offline] && ` · ${OFFLINE_NOTE[offline]}`}
           </p>
         </div>
       </aside>

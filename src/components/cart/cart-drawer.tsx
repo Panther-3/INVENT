@@ -9,11 +9,10 @@ import { ReceiptModal, type Receipt } from "@/components/cart/receipt-modal";
 import { useCartStore } from "@/store/cart-store";
 import { useNotificationsStore } from "@/store/notifications-store";
 import { useProductsStore } from "@/store/products-store";
-import { useSalesStore } from "@/store/sales-store";
 import { useUIStore } from "@/store/ui-store";
 import { useAuthStore } from "@/store/auth-store";
 import { isSalesperson } from "@/lib/roles";
-import { record } from "@/lib/outbox";
+import { enqueue, flushQueue, queueChanged } from "@/lib/offline/sync";
 import { formatCurrency, cn } from "@/lib/utils";
 
 const TAX_RATE = 0.03;
@@ -37,11 +36,11 @@ export function CartDrawer() {
   const { lines, setQuantity, setUnitPrice, removeLine, clear } = useCartStore();
   const notify = useNotificationsStore((s) => s.add);
   const products = useProductsStore((s) => s.products);
-  const recordSale = useSalesStore((s) => s.recordSale);
 
   const [method, setMethod] = useState<(typeof PAYMENT_METHODS)[number]>("Cash");
   const [received, setReceived] = useState("");
   const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
 
   // The cart is a salesperson-only tool; never render it for other roles.
   if (!isSalesperson(user?.role)) return null;
@@ -62,32 +61,32 @@ export function CartDrawer() {
 
   function checkout() {
     const number = receiptNumber();
-    // Saved to the database (and retried if it can't be reached right now).
-    void record("sale", {
-      reference: number,
-      method,
-      tax: Math.round(tax * 100) / 100,
-      items: lines.map((l) => {
-        const product = productOf(l.productId);
-        return {
-          productId: product?.id,
-          sku: product?.sku ?? l.productId,
-          name: l.name,
-          unitPrice: l.unitPrice,
-          unitCost: product?.costPrice ?? 0,
-          quantity: l.quantity,
-        };
-      }),
-    });
-    // This device's copy, used by the cashier dashboard.
-    recordSale({
-      method,
-      total,
-      received: receivedNum,
-      change,
-      itemCount: lines.reduce((s, l) => s + l.quantity, 0),
-      lines: lines.map((l) => ({ name: l.name, quantity: l.quantity, unitPrice: l.unitPrice })),
-    });
+    // Saved on this device first, then sent to the database (and retried if it can't be reached).
+    try {
+      enqueue("sale", {
+        reference: number,
+        method,
+        tax: Math.round(tax * 100) / 100,
+        items: lines.map((l) => {
+          const product = productOf(l.productId);
+          return {
+            productId: product?.id,
+            sku: product?.sku ?? l.productId,
+            name: l.name,
+            unitPrice: l.unitPrice,
+            unitCost: product?.costPrice ?? 0,
+            quantity: l.quantity,
+          };
+        }),
+      });
+    } catch {
+      // Never hand over a receipt for a sale that isn't stored anywhere.
+      setProblem("This sale couldn't be saved: the browser's storage is full or blocked. Nothing was charged. Free some space and try again.");
+      return;
+    }
+    setProblem(null);
+    queueChanged();
+    void flushQueue();
     setReceipt({
       number,
       dateTime: new Date().toLocaleString(),
@@ -119,6 +118,7 @@ export function CartDrawer() {
         footer={
           lines.length > 0 && (
             <div className="space-y-3">
+              {problem && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{problem}</p>}
               <div className="space-y-1 text-sm">
                 <div className="flex justify-between text-muted-foreground">
                   <span>Subtotal</span>

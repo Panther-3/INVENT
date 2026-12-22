@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { MissingSecretError, type TokenPayload } from "@/lib/token";
 import { can, type Permission } from "@/lib/permissions";
+import { prisma } from "@/lib/prisma";
 import { getAuth } from "@/lib/session";
 import type { Role } from "@/types";
 
@@ -30,6 +31,16 @@ export function errorCode(e: unknown): string | undefined {
   return (e as { code?: string } | null)?.code;
 }
 
+/** Is the database answering at all? */
+export async function databaseAnswers(): Promise<boolean> {
+  try {
+    await prisma.$queryRaw`SELECT 1 AS ok`;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Turn a database error into a message that says what to do about it. */
 export function dbFail(e: unknown) {
   console.error(e);
@@ -47,6 +58,11 @@ export function dbFail(e: unknown) {
   }
   if (err.code === "P2003") {
     return fail(401, "Your login no longer exists in the database. Sign out and sign in again.");
+  }
+  // The database answered, and said no. Never report that as a lost connection.
+  if (/^P2/.test(err.code ?? "") && !["P2010", "P2024", "P2028", "P2037"].includes(err.code!)) {
+    const reason = err.code === "P2020" || err.code === "P2000" ? "a figure or text in it is too large" : `error ${err.code}`;
+    return fail(500, `The database refused this record: ${reason}.`);
   }
   return fail(503, "Can't reach the database. Check that PostgreSQL is running.");
 }

@@ -88,6 +88,8 @@ How the two riskiest parts work, and one thing still owed:
    - Product edits merge field by field. If two people change the same field, the first to reach the server stays and the other is told.
    - Customer and supplier payments need a connection, so the same debt can't be collected twice.
 
+   The app itself also opens with no connection. `public/sw.js` saves its pages, scripts and fonts on each device (never `/api`), and `src/lib/offline/saved-queries.ts` keeps the last figures of every page for the signed-in user until they sign out. This needs a real build (`npm run build`, then `npm start`) and an `https://` address or `localhost`; it is switched off under `npm run dev`. The bottom of the sidebar says when a device is ready.
+
 2. **Login: the server decides, on every request.** The login is a signed httpOnly cookie. `src/middleware.ts` verifies it before sending any page, and every API route reads the user's current record (active, role, session version) through `requireAny` / `requireUser`. New API routes must call one of these. `localStorage` only holds a name and role for display. `JWT_SECRET` (32+ characters) is required; there is no default.
 
 3. **Financial statements need real accounting.** A correct Balance Sheet and Cash Flow Statement require **double-entry bookkeeping**, not summing transactions. Decide how deep you want to go before building the Finance module.

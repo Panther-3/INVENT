@@ -64,7 +64,7 @@ export default function FinancePage() {
         Showing <span className="font-medium text-foreground">{range.label}</span>
       </p>
 
-      {error || !data ? (
+      {!data ? (
         <QueryState error={error} onRetry={() => void refetch()} />
       ) : (
         <div className={cn("transition-opacity", isPlaceholderData && "opacity-50")}>

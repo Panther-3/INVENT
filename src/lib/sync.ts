@@ -26,7 +26,8 @@ export interface EditConflict {
 
 export interface SyncResult {
   id: string;
-  status: "applied" | "duplicate" | "rejected";
+  // failed: the database couldn't store it this time; the device keeps it and tries again
+  status: "applied" | "duplicate" | "rejected" | "failed";
   error?: string;
   conflicts?: EditConflict[];
 }

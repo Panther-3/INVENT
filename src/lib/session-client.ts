@@ -1,6 +1,7 @@
 "use client";
 
 import { useAuthStore } from "@/store/auth-store";
+import { clearSaved } from "@/lib/offline/saved";
 import type { SessionUser } from "@/types";
 
 const ENDED = "session:ended";
@@ -28,6 +29,7 @@ async function clearCookie(): Promise<boolean> {
 export async function signOut() {
   localStorage.setItem(SIGN_OUT_PENDING, "1");
   useAuthStore.getState().setUser(null);
+  await clearSaved();
   await clearCookie();
 }
 
@@ -55,6 +57,7 @@ export async function checkSession(): Promise<SessionCheck> {
     }
     if (res.status === 401) {
       setUser(null);
+      await clearSaved();
       return "signed-out";
     }
   } catch {

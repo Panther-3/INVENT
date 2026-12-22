@@ -1,6 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useOnline } from "@/hooks/use-online";
 import { useAuthStore } from "@/store/auth-store";
 import type { DateRange } from "@/lib/date-range";
 import type { FinanceData } from "@/lib/finance";
@@ -20,24 +21,35 @@ export interface DbSale {
   lines: { name: string; quantity: number; unitPrice: number }[];
 }
 
-function useRangeQuery<T>(key: "finance" | "sales", range: DateRange, enabled: boolean) {
-  const userId = useAuthStore((s) => s.user?.id);
+function rangeQuery<T>(key: "finance" | "sales", userId: string | undefined, range: DateRange) {
   const from = range.start.toISOString();
   const to = range.end.toISOString();
   const tz = -range.start.getTimezoneOffset();
-  return useQuery({
+  return {
     queryKey: [key, userId, from, to],
     queryFn: () => getJson<T>(`/api/${key}?${new URLSearchParams({ from, to, tz: String(tz) })}`),
-    enabled,
+  };
+}
+export const financeQuery = (userId: string | undefined, range: DateRange) => rangeQuery<FinanceData>("finance", userId, range);
+export const salesQuery = (userId: string | undefined, range: DateRange) => rangeQuery<{ sales: DbSale[] }>("sales", userId, range);
+
+/** While a new period loads, the last one stays on screen, dimmed. Offline nothing will load, so it must not. */
+function useLive() {
+  const online = useOnline();
+  return {
     staleTime: 0,
     refetchInterval: 30_000, // pick up sales made on other devices
     refetchOnWindowFocus: true,
-    placeholderData: keepPreviousData,
-  });
+    placeholderData: online ? keepPreviousData : undefined,
+  } as const;
 }
 
-export const useFinance = (range: DateRange, enabled = true) =>
-  useRangeQuery<FinanceData>("finance", range, enabled);
+export function useFinance(range: DateRange, enabled = true) {
+  const userId = useAuthStore((s) => s.user?.id);
+  return useQuery({ ...financeQuery(userId, range), enabled, ...useLive() });
+}
 
-export const useSales = (range: DateRange, enabled = true) =>
-  useRangeQuery<{ sales: DbSale[] }>("sales", range, enabled);
+export function useSales(range: DateRange, enabled = true) {
+  const userId = useAuthStore((s) => s.user?.id);
+  return useQuery({ ...salesQuery(userId, range), enabled, ...useLive() });
+}

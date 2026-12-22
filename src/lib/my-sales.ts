@@ -1,0 +1,20 @@
+// What GET /api/my-sales returns: one cashier's own takings.
+
+export interface MySale {
+  id: string;
+  reference: string;
+  at: string; // ISO
+  method: string;
+  itemCount: number;
+  total: number; // tax included, as on the receipt
+}
+
+export interface MySalesData {
+  /** The shop's date these figures are for, so yesterday's saved copy is never shown as today's. */
+  day: string; // YYYY-MM-DD
+  today: MySale[]; // newest first
+  month: { amount: number; count: number };
+  /** Cash that moved outside sales today. */
+  cashRefunds: number;
+  cashRepayments: number; // credit customers paying what they owe
+}

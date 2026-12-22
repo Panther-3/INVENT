@@ -6,12 +6,16 @@ import { can } from "@/lib/permissions";
 import { getJson } from "@/lib/http";
 import type { DocumentInfo } from "@/lib/documents";
 
+export const documentsQuery = (userId?: string) => ({
+  queryKey: ["documents", userId],
+  queryFn: () => getJson<{ documents: DocumentInfo[] }>("/api/documents").then((d) => d.documents),
+});
+
 /** The business's documents, refreshed every 30 seconds and when the window regains focus. */
 export function useDocuments() {
   const user = useAuthStore((s) => s.user);
   return useQuery({
-    queryKey: ["documents", user?.id],
-    queryFn: () => getJson<{ documents: DocumentInfo[] }>("/api/documents").then((d) => d.documents),
+    ...documentsQuery(user?.id),
     enabled: can(user?.role, "documents:view"),
     staleTime: 0,
     refetchInterval: 30_000,

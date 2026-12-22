@@ -1,12 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Bell, ShoppingCart, Wallet, ClipboardList, AlertTriangle,
   UserPlus, FileText, Info, Check, X, CheckCheck, Receipt, Undo2, Package, Truck
 } from "lucide-react";
-import { useNotificationsStore, type NotificationKind } from "@/store/notifications-store";
+import { useQuery } from "@tanstack/react-query";
+import { getJson } from "@/lib/http";
+import { NOTICES_CHANGED, waitingNotices, type WaitingNotice } from "@/lib/notify";
+import { useAuthStore } from "@/store/auth-store";
+import type { NotificationKind } from "@/store/notifications-store";
 import { useProductsStore } from "@/store/products-store";
 import { useCustomers, useSuppliersData } from "@/hooks/use-accounts";
 import { formatCurrency, formatNumber, cn } from "@/lib/utils";
@@ -96,16 +100,17 @@ export function NotificationCenter() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
-  // Local (per-device) store — used only as a fallback when the shared feed
-  // can't be reached (e.g. no database or no signed-in session yet).
-  const localItems = useNotificationsStore((s) => s.items);
-  const localMarkRead = useNotificationsStore((s) => s.markRead);
-  const localMarkAllRead = useNotificationsStore((s) => s.markAllRead);
-  const localRemove = useNotificationsStore((s) => s.remove);
-  const localClearAll = useNotificationsStore((s) => s.clearAll);
-
-  // Shared feed pulled from the server. null => fall back to the local store.
-  const [serverItems, setServerItems] = useState<ServerNotification[] | null>(null);
+  // The feed shared by every user, saved on this device for when there is no connection.
+  const userId = useAuthStore((s) => s.user?.id);
+  const { data: feed = [], refetch } = useQuery({
+    queryKey: ["notifications", userId],
+    queryFn: () => getJson<{ notifications: ServerNotification[] }>("/api/notifications").then((d) => d.notifications),
+    enabled: !!userId,
+    staleTime: 0,
+    refetchInterval: 25_000,
+    refetchOnWindowFocus: true,
+  });
+  const [waiting, setWaiting] = useState<WaitingNotice[]>([]);
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
 
@@ -114,110 +119,67 @@ export function NotificationCenter() {
     setDismissedIds(loadIdSet(DISMISS_KEY));
   }, []);
 
-  const fetchServer = useCallback(async () => {
-    try {
-      const res = await fetch("/api/notifications", { cache: "no-store" });
-      if (!res.ok) {
-        setServerItems(null);
-        return;
-      }
-      const data = await res.json();
-      setServerItems(Array.isArray(data.notifications) ? data.notifications : []);
-    } catch {
-      setServerItems(null);
-    }
-  }, []);
-
   useEffect(() => {
-    fetchServer();
-    const interval = setInterval(fetchServer, 25_000);
-    const onFocus = () => fetchServer();
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("notifications:refresh", fetchServer);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("notifications:refresh", fetchServer);
+    const read = () => {
+      setWaiting(waitingNotices());
+      void refetch();
     };
-  }, [fetchServer]);
+    setWaiting(waitingNotices());
+    window.addEventListener(NOTICES_CHANGED, read);
+    return () => window.removeEventListener(NOTICES_CHANGED, read);
+  }, [refetch]);
 
-  const usingServer = serverItems !== null;
-
-  const items: UiNotification[] = usingServer
-    ? serverItems!
-        .filter((n) => !dismissedIds.has(n.id))
-        .map((n) => {
-          const kind = kindOf(n.type);
-          return {
-            id: n.id,
-            kind,
-            title: n.title,
-            body: n.body ?? undefined,
-            href: n.href ?? KIND_HREF[kind],
-            createdAt: n.createdAt,
-            read: readIds.has(n.id),
-          };
-        })
-    : localItems.map((n) => ({
+  const sentIds = new Set(feed.map((n) => n.id));
+  const items: UiNotification[] = [...waiting.filter((n) => !sentIds.has(n.id)), ...feed]
+    .filter((n) => !dismissedIds.has(n.id))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((n) => {
+      const kind = kindOf(n.type);
+      return {
         id: n.id,
-        kind: n.kind,
+        kind,
         title: n.title,
-        body: n.body,
-        href: n.href,
+        body: n.body ?? undefined,
+        href: n.href ?? KIND_HREF[kind],
         createdAt: n.createdAt,
-        read: n.read,
-      }));
+        read: readIds.has(n.id),
+      };
+    });
 
   const unread = items.filter((n) => !n.read).length;
 
   const markRead = (id: string) => {
-    if (usingServer) {
-      setReadIds((prev) => {
-        const next = new Set(prev).add(id);
-        saveIdSet(READ_KEY, next);
-        return next;
-      });
-    } else {
-      localMarkRead(id);
-    }
+    setReadIds((prev) => {
+      const next = new Set(prev).add(id);
+      saveIdSet(READ_KEY, next);
+      return next;
+    });
   };
 
   const markAllRead = () => {
-    if (usingServer) {
-      setReadIds((prev) => {
-        const next = new Set(prev);
-        items.forEach((n) => next.add(n.id));
-        saveIdSet(READ_KEY, next);
-        return next;
-      });
-    } else {
-      localMarkAllRead();
-    }
+    setReadIds((prev) => {
+      const next = new Set(prev);
+      items.forEach((n) => next.add(n.id));
+      saveIdSet(READ_KEY, next);
+      return next;
+    });
   };
 
   const dismiss = (id: string) => {
-    if (usingServer) {
-      setDismissedIds((prev) => {
-        const next = new Set(prev).add(id);
-        saveIdSet(DISMISS_KEY, next);
-        return next;
-      });
-    } else {
-      localRemove(id);
-    }
+    setDismissedIds((prev) => {
+      const next = new Set(prev).add(id);
+      saveIdSet(DISMISS_KEY, next);
+      return next;
+    });
   };
 
   const clearAll = () => {
-    if (usingServer) {
-      setDismissedIds((prev) => {
-        const next = new Set(prev);
-        items.forEach((n) => next.add(n.id));
-        saveIdSet(DISMISS_KEY, next);
-        return next;
-      });
-    } else {
-      localClearAll();
-    }
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      items.forEach((n) => next.add(n.id));
+      saveIdSet(DISMISS_KEY, next);
+      return next;
+    });
   };
 
   // Live "needs attention" figures. Balances come from the database (only for roles that can see them).

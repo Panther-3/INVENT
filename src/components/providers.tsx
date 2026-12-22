@@ -8,7 +8,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
     () =>
       new QueryClient({
         defaultOptions: {
-          queries: { staleTime: 60_000, refetchOnWindowFocus: false, retry: 1 },
+          queries: {
+            staleTime: 60_000,
+            refetchOnWindowFocus: false,
+            retry: 1,
+            gcTime: 24 * 60 * 60_000, // offline, figures can't be fetched again, so don't drop them
+          },
         },
       })
   );

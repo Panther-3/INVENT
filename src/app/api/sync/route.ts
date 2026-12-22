@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { dbFail, fail, requireUser } from "@/lib/api";
+import { databaseAnswers, dbFail, fail, requireUser } from "@/lib/api";
 import { MAX_OPS, type SyncResponse, type SyncResult } from "@/lib/sync";
 import { applyOperation, opSchema, serverProducts } from "@/lib/sync-server";
 
@@ -18,21 +18,29 @@ export async function POST(req: Request) {
 
   const results: SyncResult[] = [];
   const touched = new Set<string>();
-  try {
-    for (const raw of parsed.data.operations) {
-      const op = opSchema.safeParse(raw);
-      if (!op.success) {
-        const id = (raw as { id?: unknown } | null)?.id;
-        results.push({ id: typeof id === "string" ? id : "", status: "rejected", error: "This record can't be read." });
+  for (const raw of parsed.data.operations) {
+    const op = opSchema.safeParse(raw);
+    if (!op.success) {
+      const id = (raw as { id?: unknown } | null)?.id;
+      results.push({ id: typeof id === "string" ? id : "", status: "rejected", error: "This record can't be read." });
+      continue;
+    }
+    try {
+      results.push(await applyOperation(auth, op.data, touched));
+    } catch (e) {
+      const failed = dbFail(e);
+      if (await databaseAnswers()) {
+        // Only this record is the problem. The device keeps it, with the reason,
+        // and the records after it still go through.
+        const { error } = (await failed.json()) as { error: string };
+        results.push({ id: op.data.id, status: "failed", error });
         continue;
       }
-      results.push(await applyOperation(auth, op.data, touched));
+      // The database stopped answering. What was saved is reported as saved; the
+      // device keeps the rest and sends it again.
+      if (results.length === 0) return failed;
+      break;
     }
-  } catch (e) {
-    // The database stopped answering part-way. What was saved is reported as
-    // saved; the device keeps the rest and sends it again.
-    const failed = dbFail(e);
-    if (results.length === 0) return failed;
   }
 
   const products = await serverProducts(auth.businessId, [...touched]).catch(() => []);

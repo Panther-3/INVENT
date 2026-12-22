@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  Building2, Users, ShieldCheck, Check, Plus, Trash2, Upload, Pencil, Loader2, AlertCircle, Minus,
+  Building2, Users, ShieldCheck, Check, Plus, Trash2, Pencil, Loader2, AlertCircle, Minus,
 } from "lucide-react";
 import {
   ROLE_PERMISSIONS, ALL_ROLES, ROLE_LABELS as PERM_ROLE_LABELS, PERMISSION_LABELS,
 } from "@/lib/permissions";
+import { LogoUploader } from "@/components/settings/logo-uploader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -78,8 +79,8 @@ function Banner({ tone, children }: { tone: "success" | "error"; children: React
 
 // --- Business profile ------------------------------------------------------
 
-type BusinessForm = { name: string; currency: string; phone: string; email: string; address: string; taxId: string; logoUrl: string | null };
-const EMPTY_BUSINESS: BusinessForm = { name: "", currency: "GHS", phone: "", email: "", address: "", taxId: "", logoUrl: null };
+type BusinessForm = { name: string; currency: string; phone: string; email: string; address: string; taxId: string };
+const EMPTY_BUSINESS: BusinessForm = { name: "", currency: "GHS", phone: "", email: "", address: "", taxId: "" };
 
 function BusinessSection() {
   const setBusiness = useBusinessStore((s) => s.set);
@@ -87,7 +88,6 @@ function BusinessSection() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     (async () => {
@@ -98,7 +98,7 @@ function BusinessSection() {
           setForm({
             name: business.name ?? "", currency: business.currency ?? "GHS",
             phone: business.phone ?? "", email: business.email ?? "",
-            address: business.address ?? "", taxId: business.taxId ?? "", logoUrl: business.logoUrl ?? null,
+            address: business.address ?? "", taxId: business.taxId ?? "",
           });
         } else {
           setMsg({ tone: "error", text: "Couldn't load the business profile." });
@@ -114,33 +114,6 @@ function BusinessSection() {
   const set = (k: keyof BusinessForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
 
-  function onLogo(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 1_048_576) { setMsg({ tone: "error", text: "Please choose an image under 1 MB." }); return; }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result as string;
-      // The logo shows on every page (sidebar), so keep it small: photos are
-      // scaled down to 256px. SVGs are already small and stay sharp as they are.
-      if (file.type === "image/svg+xml") return setForm((f) => ({ ...f, logoUrl: dataUrl }));
-      const img = new Image();
-      img.onload = () => {
-        const scale = Math.min(1, 256 / Math.max(img.width, img.height));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const small = canvas.toDataURL("image/png");
-        setForm((f) => ({ ...f, logoUrl: small.length < dataUrl.length ? small : dataUrl }));
-      };
-      img.onerror = () => setMsg({ tone: "error", text: "That image couldn't be read. Try a PNG or JPG." });
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = "";
-  }
-
   async function save() {
     setSaving(true); setMsg(null);
     try {
@@ -150,7 +123,7 @@ function BusinessSection() {
       const data = await res.json().catch(() => null);
       if (!res.ok) { setMsg({ tone: "error", text: data?.error ?? "Could not save." }); return; }
       const b = data.business;
-      setBusiness({ name: b.name, currency: b.currency, logo: b.logoUrl ?? null });
+      setBusiness({ name: b.name, currency: b.currency });
       const auth = useAuthStore.getState();
       if (auth.user) auth.setUser({ ...auth.user, businessName: b.name });
       setMsg({ tone: "success", text: "Saved. Changes apply across the app." });
@@ -161,30 +134,13 @@ function BusinessSection() {
     }
   }
 
-  const initials = form.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
-
   if (loading) return <Card className="flex items-center justify-center p-12"><Loader2 className="size-5 animate-spin text-muted-foreground" /></Card>;
 
   return (
     <Card>
       <CardHeader><CardTitle>Business profile</CardTitle></CardHeader>
       <CardContent className="space-y-5">
-        <div className="flex items-center gap-4">
-          <div className="flex size-16 items-center justify-center overflow-hidden rounded-xl bg-brand/10 text-xl font-semibold text-brand">
-            {form.logoUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={form.logoUrl} alt="Logo" className="size-full object-contain" />
-            ) : (initials || "?")}
-          </div>
-          <div>
-            <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" onChange={onLogo} className="hidden" />
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Upload logo</Button>
-              {form.logoUrl && <Button variant="ghost" size="sm" onClick={() => setForm((f) => ({ ...f, logoUrl: null }))}>Remove</Button>}
-            </div>
-            <p className="mt-1.5 text-xs text-muted-foreground">PNG, SVG, JPG or WebP, up to 1MB.</p>
-          </div>
-        </div>
+        <LogoUploader />
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5"><Label>Business name</Label><Input value={form.name} onChange={set("name")} /></div>

@@ -33,12 +33,15 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void verify();
+    // A dead connection can take a long time to fail. Don't keep the till waiting for it.
+    const slow = setTimeout(() => setCheck((c) => (c === "checking" ? "unreachable" : c)), navigator.onLine ? 3_000 : 0);
     const timer = setInterval(verify, RECHECK);
     const onFocus = () => void verify();
     window.addEventListener("focus", onFocus);
     window.addEventListener("online", onFocus);
     const off = onSessionEnded(onFocus);
     return () => {
+      clearTimeout(slow);
       clearInterval(timer);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("online", onFocus);

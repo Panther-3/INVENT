@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CloudOff, X } from "lucide-react";
+import { useConnected } from "@/hooks/use-connected";
 import { useAuthStore } from "@/store/auth-store";
 import { useProductsStore } from "@/store/products-store";
+import { sendNotices } from "@/lib/notify";
 import { onQueueChange, queueItems, type QueueItem } from "@/lib/offline/queue";
 import {
   RECORDS_SAVED, discard, dismissNotices, flushQueue, refreshProducts, useSyncStatus,
@@ -15,6 +17,7 @@ const LABEL: Record<QueueItem["type"], string> = {
   "product.create": "New product", "product.update": "Product change", "product.delete": "Product removal",
 };
 const REFRESH = 20_000;
+const RETRY = 3_000; // during an outage, so sales go out as soon as the server is back
 
 /**
  * Keeps this device and the server in step: sends waiting changes, fetches
@@ -27,10 +30,12 @@ export function OutboxSync() {
   const businessId = user?.businessId;
   const notices = useSyncStatus((s) => s.notices);
   const reachable = useSyncStatus((s) => s.reachable);
+  const connected = useConnected();
   const [items, setItems] = useState<QueueItem[]>([]);
 
   const cycle = useCallback(async () => {
     await flushQueue();
+    void sendNotices();
     await refreshProducts();
   }, []);
 
@@ -68,8 +73,17 @@ export function OutboxSync() {
     };
   }, [client, userId, businessId, cycle]);
 
+  useEffect(() => {
+    if (reachable || !userId) return;
+    const timer = setInterval(() => {
+      if (navigator.onLine && !useSyncStatus.getState().syncing) void cycle();
+    }, RETRY);
+    return () => clearInterval(timer);
+  }, [reachable, userId, cycle]);
+
   const refused = items.filter((i) => i.rejected);
-  const stuck = items.filter((i) => i.error && !i.rejected);
+  // During an outage everything waits, and the bar at the top says so.
+  const stuck = connected ? items.filter((i) => i.error && !i.rejected) : [];
   const others = items.filter((i) => i.userId !== userId && !i.userId.startsWith("dev-"));
   if (refused.length + stuck.length + others.length + notices.length === 0) return null;
 
@@ -86,7 +100,7 @@ export function OutboxSync() {
               {stuck.length === 1 ? "1 change is" : `${stuck.length} changes are`} waiting to be sent
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Kept safely on this device{reachable ? "" : " and sent when the connection returns"}. {stuck[0].error}
+              Kept safely on this device. {stuck[0].error}
             </p>
             <button onClick={() => void cycle()} className="mt-1.5 text-xs font-medium text-brand hover:underline">
               Try now

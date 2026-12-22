@@ -10,11 +10,19 @@ import type { CustomerAccount, CustomerDetail, SuppliersData } from "@/lib/accou
 // seconds and whenever the window regains focus.
 const LIVE = { staleTime: 0, refetchInterval: 20_000, refetchOnWindowFocus: true } as const;
 
+export const customersQuery = (userId?: string) => ({
+  queryKey: ["customers", userId],
+  queryFn: () => getJson<{ customers: CustomerAccount[] }>("/api/customers").then((d) => d.customers),
+});
+export const suppliersQuery = (userId?: string) => ({
+  queryKey: ["suppliers", userId],
+  queryFn: () => getJson<SuppliersData>("/api/suppliers"),
+});
+
 export function useCustomers() {
   const user = useAuthStore((s) => s.user);
   return useQuery({
-    queryKey: ["customers", user?.id],
-    queryFn: () => getJson<{ customers: CustomerAccount[] }>("/api/customers").then((d) => d.customers),
+    ...customersQuery(user?.id),
     enabled: can(user?.role, "customers:view"),
     ...LIVE,
   });
@@ -33,8 +41,7 @@ export function useCustomer(id: string | null) {
 export function useSuppliersData() {
   const user = useAuthStore((s) => s.user);
   return useQuery({
-    queryKey: ["suppliers", user?.id],
-    queryFn: () => getJson<SuppliersData>("/api/suppliers"),
+    ...suppliersQuery(user?.id),
     enabled: can(user?.role, "suppliers:view"),
     ...LIVE,
   });

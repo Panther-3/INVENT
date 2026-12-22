@@ -42,6 +42,10 @@ export const useSyncStatus = create<SyncStatus>()((set) => ({
   set: (p) => set(p),
 }));
 
+const LAST_CONTACT = "bf-last-contact";
+/** When the server last sent current figures to this device. */
+export const lastContact = (): number | null => Number(localStorage.getItem(LAST_CONTACT)) || null;
+
 function addNotices(more: EditConflict[]) {
   const notices = [...useSyncStatus.getState().notices, ...more].slice(-20);
   localStorage.setItem(NOTICES, JSON.stringify(notices));
@@ -86,6 +90,7 @@ export async function record(
   queueChanged();
   const outcomes = await flushQueue();
   const done = outcomes.get(id);
+  if (done?.status === "failed") return { status: "waiting" };
   if (done && done.status !== "rejected") return { status: "saved", conflicts: done.conflicts };
   if (done) {
     if (!keepRejected) discard(id);
@@ -149,6 +154,8 @@ async function run(retryRejected: boolean) {
         if (!item) continue;
         outcomes.set(r.id, r);
         if (r.status === "rejected") saveItem({ ...item, error: r.error, rejected: true });
+        // Kept and tried again, without holding up the others.
+        else if (r.status === "failed") saveItem({ ...item, error: r.error, rejected: false });
         else {
           removeItem(r.id);
           confirmed = true;
@@ -209,6 +216,7 @@ export async function refreshProducts(): Promise<void> {
       // what we already have. Ask again.
       if (startedAt !== generation) continue;
       useProductsStore.getState().setBase(data.businessId, data.products);
+      localStorage.setItem(LAST_CONTACT, String(Date.now()));
       return;
     } catch {
       status.set({ reachable: false });

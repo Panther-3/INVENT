@@ -407,7 +407,9 @@ function CustomerDrawer({
             <p className="flex items-center gap-2 text-muted-foreground"><Mail className="size-4" /> {customer.email || "—"}</p>
           </div>
 
-          {detail.isPending ? (
+          {detail.isPending && detail.isPaused ? (
+            <p className="text-sm text-muted-foreground">This customer&apos;s history isn&apos;t saved on this device. It loads when the connection returns.</p>
+          ) : detail.isPending ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading history…</p>
           ) : detail.error && !detail.data ? (
             <p className="text-sm text-destructive">{detail.error.message}</p>

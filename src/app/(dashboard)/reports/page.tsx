@@ -275,7 +275,7 @@ export default function ReportsPage() {
     return report === "sales" ? buildSales(salesQuery.data.sales) : buildTax(salesQuery.data.sales);
   }, [report, products, financeQuery.data, salesQuery.data]);
   const dateFiltered = report !== "inventory";
-  const failed = dateFiltered && query.error;
+  const failed = dateFiltered && !data && query.error;
 
   const activeMeta = REPORTS.find((r) => r.value === report)!;
   const ActiveIcon = activeMeta.icon;
@@ -343,7 +343,7 @@ export default function ReportsPage() {
         </p>
       </div>
 
-      {failed || !data ? (
+      {!data ? (
         <QueryState error={failed || null} onRetry={() => void query.refetch()} />
       ) : (
       <div className={cn("space-y-6 transition-opacity", dateFiltered && query.isPlaceholderData && "opacity-50")}>

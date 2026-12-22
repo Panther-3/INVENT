@@ -1,9 +1,8 @@
 "use client";
 
-import { useMemo } from "react";
 import Link from "next/link";
 import {
-  Banknote, TrendingUp, Wallet, PiggyBank, Boxes, AlertTriangle, Clock, Receipt,
+  Banknote, TrendingUp, Wallet, PiggyBank, Boxes, AlertTriangle, Clock, Receipt, RefreshCw,
 } from "lucide-react";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { PROFIT_COLOR, SALES_COLOR, SalesChart } from "@/components/dashboard/sales-chart";
@@ -11,13 +10,13 @@ import { CategoryChart } from "@/components/dashboard/category-chart";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { QueryState } from "@/components/shared/query-state";
+import { useConnected } from "@/hooks/use-connected";
 import { useDashboard } from "@/hooks/use-dashboard";
+import { useMySales } from "@/hooks/use-my-sales";
 import type { DashboardData } from "@/lib/dashboard";
-import { stats } from "@/lib/mock-data";
 import { useAuthStore } from "@/store/auth-store";
-import { useSalesStore } from "@/store/sales-store";
 import { useProductsStore } from "@/store/products-store";
-import { formatCurrency, formatNumber } from "@/lib/utils";
+import { cn, formatCurrency, formatNumber, formatPastTime } from "@/lib/utils";
 
 export default function DashboardPage() {
   const role = useAuthStore((s) => s.user?.role);
@@ -27,86 +26,126 @@ export default function DashboardPage() {
     : <FullDashboard businessName={businessName} />;
 }
 
-// --- Cashier: focused on today -------------------------------------------
+const plural = (n: number, word: string) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
+
+// --- Cashier: their own takings today -------------------------------------
 
 function CashierDashboard({ businessName }: { businessName: string }) {
-  const sales = useSalesStore((s) => s.sales);
+  const { data, error, refetch, dataUpdatedAt, isFetching, figures } = useMySales();
   const products = useProductsStore((s) => s.products);
+  const low = products.filter((p) => p.stockKnown && p.quantity <= p.reorderLevel);
+  const out = low.filter((p) => p.quantity <= 0).length;
+  const { sales, total, month, byMethod, cash } = figures;
 
-  const { todays, salesToday, monthlySales, stockAlerts } = useMemo(() => {
-    const today = new Date().toISOString().slice(0, 10);
-    const month = today.slice(0, 7);
-    const todays = sales
-      .filter((s) => s.dateTime.slice(0, 10) === today)
-      .sort((a, b) => b.dateTime.localeCompare(a.dateTime));
-    return {
-      todays,
-      salesToday: todays.reduce((s, x) => s + x.total, 0),
-      monthlySales: sales.filter((s) => s.dateTime.slice(0, 7) === month).reduce((s, x) => s + x.total, 0),
-      stockAlerts: products.filter((p) => p.stockKnown && p.quantity <= p.reorderLevel).length,
-    };
-  }, [sales, products]);
+  const drawer = [
+    `${formatCurrency(cash.sales)} sales`,
+    cash.repayments > 0 && `${formatCurrency(cash.repayments)} debt repaid`,
+    cash.refunds > 0 && `less ${formatCurrency(cash.refunds)} refunds`,
+  ].filter(Boolean);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
-        <p className="text-sm text-muted-foreground">
-          {businessName} — {new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+          <p className="text-sm text-muted-foreground">
+            Your sales at {businessName} today, {new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}.
+          </p>
+        </div>
+        {data && <ReadAt at={dataUpdatedAt} busy={isFetching} onRefresh={() => void refetch()} />}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Sales today" value={formatCurrency(salesToday)} icon={Banknote} tone="brand" />
-        <StatCard label="Monthly sales" value={formatCurrency(monthlySales)} icon={TrendingUp} tone="success" />
-        <StatCard label="Stock alerts" value={String(stockAlerts)} icon={AlertTriangle} tone="destructive" />
-        <StatCard label="Pending orders" value={String(stats.pendingOrders)} icon={Clock} tone="warning" />
-      </div>
-
-      <Card>
-        <CardHeader className="flex-row items-center justify-between">
-          <CardTitle>Today&apos;s transactions</CardTitle>
-          <Badge variant="muted">{todays.length} sale{todays.length !== 1 ? "s" : ""}</Badge>
-        </CardHeader>
-        <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <th className="px-5 py-3 font-medium">Time</th>
-                  <th className="px-5 py-3 font-medium">Receipt</th>
-                  <th className="px-5 py-3 font-medium">Method</th>
-                  <th className="px-5 py-3 text-right font-medium">Items</th>
-                  <th className="px-5 py-3 text-right font-medium">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {todays.map((s) => (
-                  <tr key={s.id} className="border-b border-border/60 last:border-0 hover:bg-muted/40">
-                    <td className="px-5 py-3 font-medium">{new Date(s.dateTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</td>
-                    <td className="px-5 py-3 font-mono text-xs text-muted-foreground">{s.id}</td>
-                    <td className="px-5 py-3"><Badge variant="muted">{s.method}</Badge></td>
-                    <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{s.lines.length}</td>
-                    <td className="px-5 py-3 text-right font-medium tabular-nums">{formatCurrency(s.total)}</td>
-                  </tr>
-                ))}
-                {todays.length === 0 && (
-                  <tr><td colSpan={5} className="px-5 py-12 text-center text-muted-foreground">No sales yet today. Completed POS sales appear here.</td></tr>
-                )}
-              </tbody>
-              {todays.length > 0 && (
-                <tfoot>
-                  <tr className="border-t-2 border-border font-semibold">
-                    <td className="px-5 py-3" colSpan={4}>Total</td>
-                    <td className="px-5 py-3 text-right tabular-nums">{formatCurrency(salesToday)}</td>
-                  </tr>
-                </tfoot>
-              )}
-            </table>
+      {!data ? (
+        <QueryState error={error} onRetry={() => void refetch()} />
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <StatCard label="Your sales today" value={formatCurrency(total)} sub={`${plural(sales.length, "sale")}, tax included`} icon={Banknote} tone="brand" />
+            <StatCard label="Cash to hand in today" value={formatCurrency(cash.expected)} sub={drawer.join(", ")} icon={Wallet} tone="success" />
+            <StatCard label="Your sales this month" value={formatCurrency(month.amount)} sub={`${plural(month.count, "sale")}, tax included`} icon={TrendingUp} tone="success" />
+            <StatCard
+              label="Stock alerts"
+              value={formatNumber(low.length)}
+              sub={out > 0 ? `${formatNumber(out)} of them out of stock` : "At or below reorder level"}
+              icon={AlertTriangle}
+              tone={low.length > 0 ? "destructive" : "success"}
+            />
           </div>
-        </CardContent>
-      </Card>
+
+          <Card>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-x-6 gap-y-2">
+              <CardTitle>Your sales today</CardTitle>
+              <dl className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+                {byMethod.map((m) => (
+                  <div key={m.method} className="flex gap-1.5">
+                    <dt className="text-muted-foreground">{m.method}</dt>
+                    <dd className="font-medium tabular-nums">{formatCurrency(m.amount)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </CardHeader>
+            <CardContent className="p-0">
+              <div className="overflow-x-auto">
+                <table className="w-full whitespace-nowrap text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
+                      <th className="px-5 py-3 font-medium">Time</th>
+                      <th className="px-5 py-3 font-medium">Receipt</th>
+                      <th className="px-5 py-3 font-medium">Method</th>
+                      <th className="px-5 py-3 text-right font-medium">Items</th>
+                      <th className="px-5 py-3 text-right font-medium">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sales.map((s) => (
+                      <tr key={s.id} className="border-b border-border/60 last:border-0 hover:bg-muted/40">
+                        <td className="px-5 py-3 font-medium tabular-nums">{formatPastTime(s.at)}</td>
+                        <td className="px-5 py-3 text-muted-foreground">
+                          {s.reference}
+                          {s.waiting && <Badge variant="warning" className="ml-2">Waiting to send</Badge>}
+                        </td>
+                        <td className="px-5 py-3"><Badge variant="muted">{s.method}</Badge></td>
+                        <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{formatNumber(s.itemCount)}</td>
+                        <td className="px-5 py-3 text-right font-medium tabular-nums">{formatCurrency(s.total)}</td>
+                      </tr>
+                    ))}
+                    {sales.length === 0 && (
+                      <tr><td colSpan={5} className="px-5 py-12 text-center text-muted-foreground">No sales yet today. Sales you make at the POS appear here.</td></tr>
+                    )}
+                  </tbody>
+                  {sales.length > 0 && (
+                    <tfoot>
+                      <tr className="border-t-2 border-border font-semibold">
+                        <td className="px-5 py-3" colSpan={4}>Total</td>
+                        <td className="px-5 py-3 text-right tabular-nums">{formatCurrency(total)}</td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </>
+      )}
     </div>
+  );
+}
+
+/** When the figures were read, and a button to read them again. */
+function ReadAt({ at, busy, onRefresh }: { at: number; busy: boolean; onRefresh: () => void }) {
+  const connected = useConnected();
+  return (
+    <p className="flex items-center gap-2 text-xs tabular-nums text-muted-foreground">
+      Read from the database at {formatPastTime(at)}{connected && `:${String(new Date(at).getSeconds()).padStart(2, "0")}`}
+      <button
+        onClick={onRefresh}
+        aria-label="Refresh now"
+        title="Refresh now"
+        className="rounded-md border border-border p-1.5 hover:bg-muted hover:text-foreground"
+      >
+        <RefreshCw className={cn("size-3.5", busy && "animate-spin")} />
+      </button>
+    </p>
   );
 }
 
@@ -114,8 +153,6 @@ function CashierDashboard({ businessName }: { businessName: string }) {
 
 /** Percentage change, or null when there is nothing sensible to compare with. */
 const change = (now: number, before: number) => (before > 0 ? ((now - before) / before) * 100 : null);
-
-const plural = (n: number, word: string) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
 
 function formatWhen(iso: string) {
   const d = new Date(iso);
@@ -126,18 +163,22 @@ function formatWhen(iso: string) {
 }
 
 function FullDashboard({ businessName }: { businessName: string }) {
-  const { data, error, refetch, dataUpdatedAt } = useDashboard();
+  const { data, error, refetch, dataUpdatedAt, isFetching } = useDashboard();
+  const connected = useConnected();
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
-        <p className="text-sm text-muted-foreground">
-          Here&apos;s how {businessName} is doing today, {new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+          <p className="text-sm text-muted-foreground">
+            Here&apos;s how {businessName} is doing today, {new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}.
+          </p>
+        </div>
+        {data && (!error || !connected) && <ReadAt at={dataUpdatedAt} busy={isFetching} onRefresh={() => void refetch()} />}
       </div>
-      {data && error && (
+      {data && error && connected && (
         <p className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm">
-          These figures are from {new Date(dataUpdatedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}. {error.message}
+          These figures are from {formatPastTime(dataUpdatedAt)}. {error.message}
         </p>
       )}
       {data ? <Overview data={data} /> : <QueryState error={error} onRetry={() => void refetch()} />}
