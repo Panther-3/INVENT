@@ -6,6 +6,9 @@ import { prisma } from "@/lib/prisma";
 import { dbFail, errorCode, fail, recordedAt, requireUser, round2 } from "@/lib/api";
 import { EXPENSE_CATEGORIES } from "@/lib/finance";
 import { can, type Permission } from "@/lib/permissions";
+import { createOrder, orderSchema, paidOnOrder, lockOrder, receiveOrder, receiveSchema } from "@/lib/orders-server";
+import { Refused } from "@/lib/refused";
+import { moveStock, productLookup } from "@/lib/stock-server";
 import {
   PRODUCT_FIELDS,
   type EditConflict,
@@ -27,72 +30,6 @@ interface Ctx {
   touched: Set<string>; // product ids whose figures changed
 }
 type Outcome = { conflicts?: EditConflict[] };
-
-/** The change can never be applied as sent. The device shows the reason. */
-class Refused extends Error {}
-
-// --- Stock ---------------------------------------------------------------------
-//
-// The rule that keeps stock right: nobody ever sends a total. Every change is an
-// amount added or taken away, applied by the database itself, so changes from
-// any number of devices add up in any order.
-
-export interface StockChange {
-  productId: string;
-  delta: number;
-  costPrice?: number;
-}
-
-/** Add to / take from stock, writing one history line per product. */
-export async function moveStock(
-  tx: Tx,
-  changes: StockChange[],
-  info: { type: "STOCK_IN" | "STOCK_OUT" | "ADJUSTMENT"; note: string; userId: string; operationId: string; at: Date }
-) {
-  const byProduct = new Map<string, StockChange>();
-  for (const c of changes) {
-    const prev = byProduct.get(c.productId);
-    byProduct.set(c.productId, { ...c, delta: (prev?.delta ?? 0) + c.delta, costPrice: c.costPrice ?? prev?.costPrice });
-  }
-  const oversold: { name: string; quantity: number }[] = [];
-  // Always the same order, so two sales of the same products can't block each other.
-  const ordered = [...byProduct.values()].sort((a, b) => (a.productId < b.productId ? -1 : 1));
-  for (const c of ordered) {
-    const p = await tx.product.update({
-      where: { id: c.productId },
-      data: { quantity: { increment: c.delta }, ...(c.costPrice ? { costPrice: c.costPrice } : {}) },
-      select: { name: true, quantity: true },
-    });
-    if (p.quantity < 0 && p.quantity - c.delta >= 0) oversold.push(p);
-  }
-  await tx.inventoryMovement.createMany({
-    data: ordered
-      .filter((c) => c.delta !== 0)
-      .map((c) => ({
-        productId: c.productId,
-        type: info.type,
-        quantity: c.delta,
-        note: info.note,
-        userId: info.userId,
-        operationId: info.operationId,
-        createdAt: info.at,
-      })),
-  });
-  return oversold;
-}
-
-/** Find products by id, or by SKU for records made before products had database ids. */
-export async function productLookup(tx: Tx, businessId: string, refs: { productId?: string; sku?: string }[]) {
-  const keys = [...new Set(refs.flatMap((r) => [r.productId, r.sku]).filter((k): k is string => !!k))];
-  const found = await tx.product.findMany({
-    where: { businessId, OR: [{ id: { in: keys } }, { sku: { in: keys } }] },
-    select: { id: true, sku: true, costPrice: true },
-  });
-  const byId = new Map(found.map((p) => [p.id, p]));
-  const bySku = new Map(found.map((p) => [p.sku, p]));
-  return (r: { productId?: string; sku?: string }) =>
-    (r.productId && (byId.get(r.productId) ?? bySku.get(r.productId))) || (r.sku && bySku.get(r.sku)) || null;
-}
 
 async function warnOversold(ctx: Ctx, oversold: { name: string; quantity: number }[]) {
   if (oversold.length === 0) return;
@@ -265,6 +202,8 @@ async function applyExpense({ tx, auth, opId, at }: Ctx, e: z.infer<typeof expen
 const paymentSchema = z.object({
   type: z.enum(["CUSTOMER", "SUPPLIER"]),
   customerId: z.string().max(64).optional(),
+  supplierId: z.string().max(64).optional(),
+  purchaseOrderId: z.string().max(64).optional(),
   partyName: z.string().min(1).max(200),
   reference: z.string().max(60).optional(),
   method: z.string().max(40).optional(),
@@ -303,6 +242,31 @@ async function applyPayment({ tx, auth, opId, at }: Ctx, p: z.infer<typeof payme
           href: "/customers",
         },
       });
+    }
+  } else if (p.type === "SUPPLIER" && p.purchaseOrderId) {
+    // The order may have been cancelled meanwhile. The money was still paid to that supplier.
+    if (await lockOrder(tx, auth.businessId, p.purchaseOrderId)) {
+      const order = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: p.purchaseOrderId } });
+      links.purchaseOrderId = order.id;
+      links.supplierId = order.supplierId;
+      p = { ...p, reference: order.number };
+      const extra = round2(p.amount - Math.max(0, Number(order.total) - (await paidOnOrder(tx, order.id))));
+      if (extra > 0) {
+        await tx.notification.create({
+          data: {
+            businessId: auth.businessId,
+            type: "payment",
+            title: `${order.number} was paid too much`,
+            body: `${extra.toFixed(2)} more than was owed to ${p.partyName}, on a payment ${auth.name} made offline.`.slice(0, 500),
+            href: "/suppliers",
+          },
+        });
+      }
+    } else {
+      const supplier = p.supplierId
+        ? await tx.supplier.findFirst({ where: { id: p.supplierId, businessId: auth.businessId }, select: { id: true } })
+        : null;
+      if (supplier) links.supplierId = supplier.id;
     }
   } else if (p.type === "CUSTOMER") {
     const matches = await tx.customer.findMany({ where: byName, select: { id: true }, take: 2 });
@@ -479,6 +443,18 @@ function handler<S extends z.ZodTypeAny>(
   };
 }
 
+async function applyOrder(ctx: Ctx, o: z.infer<typeof orderSchema>): Promise<Outcome> {
+  await createOrder(ctx.tx, ctx.auth, ctx.opId, o, ctx.at, ctx.touched);
+  return {};
+}
+
+/** Two people can mark the same delivery as received. The goods arrived once, so only the first adds stock. */
+async function applyReceive(ctx: Ctx, r: z.infer<typeof receiveOpSchema>): Promise<Outcome> {
+  await receiveOrder(ctx.tx, ctx.auth, r.orderId, r.date, ctx.at, ctx.touched);
+  return {};
+}
+const receiveOpSchema = receiveSchema.extend({ orderId: z.string().min(8).max(64) });
+
 const HANDLERS: Record<OpType, Handler> = {
   sale: handler("pos:use", saleSchema, applySale),
   return: handler("returns:use", returnSchema, applyReturn),
@@ -488,6 +464,8 @@ const HANDLERS: Record<OpType, Handler> = {
     paymentSchema,
     applyPayment
   ),
+  "order.create": handler("suppliers:manage", orderSchema, applyOrder),
+  "order.receive": handler("suppliers:manage", receiveOpSchema, applyReceive),
   "product.create": handler("inventory:manage", createSchema, applyProductCreate),
   "product.update": handler("inventory:manage", updateSchema, applyProductUpdate),
   "product.delete": handler("inventory:manage", deleteSchema, applyProductDelete),
@@ -495,7 +473,9 @@ const HANDLERS: Record<OpType, Handler> = {
 
 export const opSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
-  type: z.enum(["sale", "return", "expense", "payment", "product.create", "product.update", "product.delete"]),
+  type: z.enum(["sale", "return", "expense", "payment", "order.create", "order.receive", "product.create", "product.update", "product.delete"]),
+  // Who made the change, when someone else is sending it from a shared computer.
+  by: z.string().max(64).optional(),
   createdAt: z.string().datetime(),
   payload: z.unknown(),
 });
@@ -508,10 +488,24 @@ export const opSchema = z.object({
  * Throws only when the database can't do its job, meaning "try again later".
  */
 export async function applyOperation(
-  auth: TokenPayload,
+  sender: TokenPayload,
   op: z.infer<typeof opSchema>,
   touched: Set<string>
 ): Promise<SyncResult> {
+  // A cashier's sales can be waiting on a till after they have gone home. A manager
+  // may send them; they are still recorded as that cashier's, under their role.
+  let auth = sender;
+  if (op.by && op.by !== sender.sub) {
+    const maker = can(sender.role as Role, "inventory:manage")
+      ? await prisma.user.findFirst({
+          where: { id: op.by, businessId: sender.businessId },
+          select: { id: true, name: true, role: true },
+        })
+      : null;
+    // Not refused: it stays on the device for the person it belongs to.
+    if (!maker) return { id: op.id, status: "failed", error: "Only the person who made this change, or a manager, can send it." };
+    auth = { ...sender, sub: maker.id, name: maker.name, role: maker.role };
+  }
   const h = HANDLERS[op.type];
   if (!can(auth.role as Role, h.needs(op.payload))) {
     return { id: op.id, status: "rejected", error: "Your role doesn't have access to this." };
@@ -523,7 +517,7 @@ export async function applyOperation(
         async (tx) => {
           const at = recordedAt(op.createdAt);
           await tx.syncOperation.create({
-            data: { id: op.id, businessId: auth.businessId, userId: auth.sub, type: op.type, recordedAt: at },
+            data: { id: op.id, businessId: auth.businessId, userId: sender.sub, type: op.type, recordedAt: at },
           });
           const result = await h.run({ tx, auth, opId: op.id, at, touched: mine }, op.payload);
           if (result.conflicts) {

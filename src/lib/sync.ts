@@ -5,6 +5,8 @@ export type OpType =
   | "return"
   | "expense"
   | "payment"
+  | "order.create"
+  | "order.receive"
   | "product.create"
   | "product.update"
   | "product.delete";
@@ -13,6 +15,7 @@ export interface SyncOp {
   id: string; // made by the device; the server applies each id once
   type: OpType;
   createdAt: string; // when it happened on the device
+  by?: string; // who made it, when a manager sends it for them
   payload: Record<string, unknown>;
 }
 

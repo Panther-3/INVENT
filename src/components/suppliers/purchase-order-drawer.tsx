@@ -6,10 +6,12 @@ import { Drawer } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
 import { useProductsStore } from "@/store/products-store";
 import { useNotificationsStore } from "@/store/notifications-store";
-import { useRefreshAccounts } from "@/hooks/use-accounts";
+import { OfflineNote } from "@/components/suppliers/offline-note";
+import { NEW_ORDER, useRefreshAccounts } from "@/hooks/use-accounts";
+import { useConnected } from "@/hooks/use-connected";
 import { newId } from "@/lib/outbox";
-import { send } from "@/lib/http";
-import { refreshProducts } from "@/lib/offline/sync";
+import { send, ServerUnreachable } from "@/lib/http";
+import { keepForLater, refreshProducts } from "@/lib/offline/sync";
 import { PAY_METHODS, type SupplierAccount } from "@/lib/accounts";
 import { formatDay, toInputValue } from "@/lib/date-range";
 import { formatCurrency, formatNumber, cn } from "@/lib/utils";
@@ -51,6 +53,7 @@ export function PurchaseOrderDrawer({
   onPlaced?: (orderId: string) => void;
 }) {
   const refresh = useRefreshAccounts();
+  const connected = useConnected();
   const products = useProductsStore((s) => s.products);
   const notify = useNotificationsStore((s) => s.add);
 
@@ -163,8 +166,7 @@ export function PurchaseOrderDrawer({
     setSaving(true);
     setServerError("");
     try {
-      const order = await send<{ id: string; number: string; total: number }>("POST", "/api/purchase-orders", {
-        id: orderId.current,
+      const body = {
         supplierId: supplier.id,
         date,
         expectedDate: received ? undefined : expectedDate || undefined,
@@ -173,11 +175,23 @@ export function PurchaseOrderDrawer({
         received,
         lines: orderLines,
         ...(amount > 0 ? { paidNow: { amount, method: payMethod } } : {}),
-      });
-      // The server put received goods into stock with the order.
-      await Promise.all([refresh(), received ? refreshProducts() : null]);
+      };
+      const id = orderId.current;
+      let number = NEW_ORDER;
+      if (!connected) keepForLater("order.create", body, id);
+      else {
+        try {
+          number = (await send<{ number: string }>("POST", "/api/purchase-orders", { id, ...body }, 15_000)).number;
+          // The server put received goods into stock with the order.
+          await Promise.all([refresh(), received ? refreshProducts() : null]);
+        } catch (e) {
+          // No answer. Sent again with the same id, it is placed once either way.
+          if (!(e instanceof ServerUnreachable)) throw e;
+          keepForLater("order.create", body, id);
+        }
+      }
 
-      const parts = [order.number, supplier.name, formatCurrency(order.total ?? total)];
+      const parts = [number, supplier.name, formatCurrency(total)];
       if (amount > 0) parts.push(`paid ${formatCurrency(amount)}`);
       if (!received && expectedDate) parts.push(`due ${formatDay(expectedDate)}`);
       notify({
@@ -186,7 +200,7 @@ export function PurchaseOrderDrawer({
         body: parts.join(" · "),
         href: "/suppliers",
       });
-      onPlaced?.(order.id);
+      onPlaced?.(id);
       onClose();
     } catch (e) {
       setServerError((e as Error).message);
@@ -245,6 +259,7 @@ export function PurchaseOrderDrawer({
       }
     >
       <div className="space-y-6">
+        <OfflineNote />
         {/* Supplier */}
         <section className="space-y-2">
           <Label>Supplier</Label>

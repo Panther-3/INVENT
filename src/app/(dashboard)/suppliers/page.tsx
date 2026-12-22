@@ -12,7 +12,9 @@ import { Input } from "@/components/ui/input";
 import { Tabs } from "@/components/ui/tabs";
 import { Drawer } from "@/components/ui/drawer";
 import { QueryState } from "@/components/shared/query-state";
-import { useRefreshAccounts, useSuppliersData } from "@/hooks/use-accounts";
+import { OfflineNote } from "@/components/suppliers/offline-note";
+import { NEW_ORDER, useRefreshAccounts, useSuppliersData } from "@/hooks/use-accounts";
+import { useConnected } from "@/hooks/use-connected";
 import {
   PAY_METHODS,
   type SupplierAccount as Supplier,
@@ -25,8 +27,8 @@ import { useNotificationsStore } from "@/store/notifications-store";
 import { useAuthStore } from "@/store/auth-store";
 import { PurchaseOrderDrawer } from "@/components/suppliers/purchase-order-drawer";
 import { newId } from "@/lib/outbox";
-import { send } from "@/lib/http";
-import { refreshProducts } from "@/lib/offline/sync";
+import { send, ServerUnreachable } from "@/lib/http";
+import { discard, keepForLater, refreshProducts } from "@/lib/offline/sync";
 import { can } from "@/lib/permissions";
 import { formatDay, toInputValue } from "@/lib/date-range";
 import { formatCurrency, formatNumber, cn, downloadCSV } from "@/lib/utils";
@@ -57,6 +59,7 @@ const useCanManage = () => useAuthStore((s) => can(s.user?.role, "suppliers:mana
 /** Mark received / cancel, saved to the database, with a notification for everyone. */
 function OrderActions({ supplierName, order }: { supplierName: string; order: SupplierOrder }) {
   const canManage = useCanManage();
+  const connected = useConnected();
   const refresh = useRefreshAccounts();
   const notify = useNotificationsStore((s) => s.add);
   const [busy, setBusy] = useState<"" | "receive" | "cancel">("");
@@ -67,9 +70,20 @@ function OrderActions({ supplierName, order }: { supplierName: string; order: Su
   async function receive() {
     setBusy("receive");
     setError("");
+    const date = toInputValue(new Date());
+    const later = () => keepForLater("order.receive", { orderId: order.id, date, lines: order.lines });
     try {
-      await send("PATCH", `/api/purchase-orders/${order.id}`, { action: "receive", date: toInputValue(new Date()) });
-      void refreshProducts(); // the server has put the goods into stock
+      if (!connected || order.waiting) later();
+      else {
+        try {
+          await send("PATCH", `/api/purchase-orders/${order.id}`, { action: "receive", date }, 10_000);
+          void refreshProducts(); // the server has put the goods into stock
+        } catch (e) {
+          // No answer. If it did go through, the server ignores the second one.
+          if (!(e instanceof ServerUnreachable)) throw e;
+          later();
+        }
+      }
       notify({
         kind: "order",
         title: "Stock received from supplier",
@@ -79,7 +93,7 @@ function OrderActions({ supplierName, order }: { supplierName: string; order: Su
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      await refresh();
+      void refresh();
       setBusy("");
     }
   }
@@ -89,12 +103,14 @@ function OrderActions({ supplierName, order }: { supplierName: string; order: Su
     setBusy("cancel");
     setError("");
     try {
-      await send("DELETE", `/api/purchase-orders/${order.id}`);
+      // Placed here and never sent: there is nothing on the server to cancel.
+      if (order.number === NEW_ORDER && order.waiting) discard(order.id);
+      else await send("DELETE", `/api/purchase-orders/${order.id}`);
       notify({ kind: "order", title: "Purchase order cancelled", body: `${order.number} · ${supplierName}`, href: "/suppliers" });
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      await refresh();
+      void refresh();
       setBusy("");
     }
   }
@@ -386,6 +402,7 @@ function Orders({ data }: { data: SuppliersData }) {
                           <ChevronRight className={cn("size-4 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
                           {p.number}
                         </span>
+                        {p.waiting && <Badge variant="warning" className="ml-2">Waiting to send</Badge>}
                       </td>
                       <td className="px-5 py-3 text-muted-foreground">{p.supplierName}</td>
                       <td className="whitespace-nowrap px-5 py-3 text-muted-foreground">{formatDay(p.date)}</td>
@@ -628,6 +645,8 @@ function SupplierDrawer({
           {awaiting > 0 && <Badge variant="muted">{awaiting} awaiting delivery</Badge>}
         </div>
 
+        <OfflineNote />
+
         {/* Amount owed summary */}
         <div className="rounded-lg border border-border p-4">
           <div className="flex items-baseline justify-between">
@@ -652,7 +671,7 @@ function SupplierDrawer({
           ) : (
             <div className="space-y-3">
               {orders.map((o) => (
-                <OrderCard key={o.id} order={o} supplierName={supplier.name} />
+                <OrderCard key={o.id} order={o} supplierId={supplier.id} supplierName={supplier.name} />
               ))}
             </div>
           )}
@@ -667,7 +686,7 @@ function SupplierDrawer({
                   {payments.map((p) => (
                     <tr key={p.id} className="border-b border-border/60 last:border-0">
                       <td className="px-3 py-2 text-muted-foreground">{formatDay(toInputValue(new Date(p.date)))}</td>
-                      <td className="px-3 py-2 text-xs text-muted-foreground">{[p.orderNumber, p.method].filter(Boolean).join(" · ")}</td>
+                      <td className="px-3 py-2 text-xs text-muted-foreground">{[p.orderNumber, p.method, p.waiting && "waiting to send"].filter(Boolean).join(" · ")}</td>
                       <td className="px-3 py-2 text-right font-medium tabular-nums text-success">−{formatCurrency(p.amount)}</td>
                     </tr>
                   ))}
@@ -702,7 +721,8 @@ function SupplierDrawer({
   );
 }
 
-function OrderCard({ order, supplierName }: { order: SupplierOrder; supplierName: string }) {
+function OrderCard({ order, supplierId, supplierName }: { order: SupplierOrder; supplierId: string; supplierName: string }) {
+  const connected = useConnected();
   const refresh = useRefreshAccounts();
   const notify = useNotificationsStore((s) => s.add);
   const remaining = order.total - (order.paid ?? 0);
@@ -717,23 +737,31 @@ function OrderCard({ order, supplierName }: { order: SupplierOrder; supplierName
 
   async function pay(value: number) {
     if (!(value > 0) || busy) return;
-    pendingId.current ??= newId();
+    const id = (pendingId.current ??= newId());
     setBusy(true);
     setError("");
     try {
-      const res = await send<{ applied: number }>("POST", `/api/purchase-orders/${order.id}/payments`, {
-        id: pendingId.current,
-        amount: value,
-        method,
-      });
+      let paid = Math.min(value, remaining);
+      const later = () =>
+        keepForLater("payment", { type: "SUPPLIER", supplierId, purchaseOrderId: order.id, partyName: supplierName, method, amount: paid }, id);
+      if (!connected || order.waiting) later();
+      else {
+        try {
+          paid = (await send<{ applied: number }>("POST", `/api/purchase-orders/${order.id}/payments`, { id, amount: value, method }, 10_000)).applied;
+        } catch (e) {
+          // No answer. Sent again with the same id, it is stored once either way.
+          if (!(e instanceof ServerUnreachable)) throw e;
+          later();
+        }
+      }
       pendingId.current = null;
       setAmount("");
-      notify({ kind: "payment", title: "Payment made", body: `Paid ${formatCurrency(res.applied)} to ${supplierName} · ${order.number}`, href: "/suppliers" });
+      notify({ kind: "payment", title: "Payment made", body: `Paid ${formatCurrency(paid)} to ${supplierName} · ${order.number}`, href: "/suppliers" });
     } catch (e) {
-      if (!(e as Error).message.startsWith("Can't reach")) pendingId.current = null;
+      pendingId.current = null;
       setError((e as Error).message);
     } finally {
-      await refresh();
+      void refresh();
       setBusy(false);
     }
   }
@@ -743,6 +771,7 @@ function OrderCard({ order, supplierName }: { order: SupplierOrder; supplierName
       <div className="flex items-start justify-between gap-2 border-b border-border px-3 py-2">
         <div>
           <p className="text-sm font-medium">{order.number}</p>
+          {order.waiting && <Badge variant="warning" className="my-1">Waiting to send</Badge>}
           <p className="text-xs text-muted-foreground">{formatDay(order.date)} · {order.lines.length} product{order.lines.length === 1 ? "" : "s"}</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">

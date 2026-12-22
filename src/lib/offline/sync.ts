@@ -3,9 +3,11 @@
 import { create } from "zustand";
 import { MAX_OPS, type EditConflict, type OpType, type SyncResponse, type SyncResult } from "@/lib/sync";
 import {
-  announceQueue, isQueued, newId, queueItems, removeItem, saveItem, type QueueItem,
+  announceQueue, discarded, isQueued, newId, queueItems, removeItem, saveItem, type QueueItem,
 } from "@/lib/offline/queue";
 import { sessionEnded } from "@/lib/session-client";
+import { can } from "@/lib/permissions";
+import type { SessionUser } from "@/types";
 import { useAuthStore } from "@/store/auth-store";
 import { useProductsStore } from "@/store/products-store";
 
@@ -71,6 +73,22 @@ export function enqueue(type: OpType, payload: Record<string, unknown>, id = new
   return id;
 }
 
+/**
+ * Record a change that can't reach the server now, and send it when it can.
+ * Throws if this device can't store it, so nobody is told it was saved.
+ */
+export function keepForLater(type: OpType, payload: Record<string, unknown>, id?: string): string {
+  let saved: string;
+  try {
+    saved = enqueue(type, payload, id);
+  } catch {
+    throw new Error("This couldn't be saved: the browser's storage is full or blocked. Free some space and try again.");
+  }
+  queueChanged();
+  void flushQueue();
+  return saved;
+}
+
 /** Tell every screen the queue changed. Stock on screen updates at once. */
 export function queueChanged() {
   useProductsStore.getState().rebuild();
@@ -102,14 +120,23 @@ export async function record(
 }
 
 export function discard(id: string) {
+  discarded.add(id);
   removeItem(id);
   queueChanged();
 }
 
 // ---- Sending ------------------------------------------------------------------
 
-/** Changes made while no database was connected belong to nobody yet; others wait for their own user. */
-const isMine = (i: QueueItem, userId: string) => i.userId === userId || i.userId.startsWith("dev-");
+/**
+ * Changes made while no database was connected belong to nobody yet. Someone
+ * else's wait for them, or for a manager to sign in on this device: a cashier who
+ * has gone home must not hold up the sales they made. The server records each
+ * change under the name of whoever made it.
+ */
+const canSend = (i: QueueItem, user: SessionUser) =>
+  i.userId === user.id || i.userId.startsWith("dev-") || can(user.role, "inventory:manage");
+const madeBy = (i: QueueItem, user: SessionUser) =>
+  i.userId === user.id || i.userId.startsWith("dev-") ? undefined : i.userId;
 
 let generation = 0; // goes up whenever the server confirms something
 let running: Promise<Map<string, SyncResult>> | null = null;
@@ -131,10 +158,10 @@ export function flushQueue(retryRejected = false): Promise<Map<string, SyncResul
 
 async function run(retryRejected: boolean) {
   const outcomes = new Map<string, SyncResult>();
-  const userId = useAuthStore.getState().user?.id;
+  const user = useAuthStore.getState().user;
   const status = useSyncStatus.getState();
-  if (!userId) return outcomes;
-  const todo = queueItems().filter((i) => isMine(i, userId) && (retryRejected || !i.rejected));
+  if (!user) return outcomes;
+  const todo = queueItems().filter((i) => canSend(i, user) && (retryRejected || !i.rejected));
   if (todo.length === 0) return outcomes;
 
   status.set({ syncing: true });
@@ -142,7 +169,7 @@ async function run(retryRejected: boolean) {
   try {
     for (let i = 0; i < todo.length; i += MAX_OPS) {
       const batch = todo.slice(i, i + MAX_OPS);
-      const reply = await post(batch);
+      const reply = await post(batch, user);
       if (typeof reply === "string") {
         // Nothing in this batch is known to be saved. Keep it all, with the reason.
         for (const item of batch) if (isQueued(item.id)) saveItem({ ...item, error: reply, rejected: false });
@@ -180,13 +207,13 @@ async function run(retryRejected: boolean) {
 }
 
 /** The server's reply, or the reason there wasn't one. */
-async function post(batch: QueueItem[]): Promise<SyncResponse | string> {
+async function post(batch: QueueItem[], user: SessionUser): Promise<SyncResponse | string> {
   const status = useSyncStatus.getState();
   try {
     const res = await fetch("/api/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ operations: batch.map(({ id, type, createdAt, payload }) => ({ id, type, createdAt, payload })) }),
+      body: JSON.stringify({ operations: batch.map((i) => ({ id: i.id, type: i.type, createdAt: i.createdAt, payload: i.payload, by: madeBy(i, user) })) }),
       signal: AbortSignal.timeout(30_000),
     });
     if (res.status === 401) sessionEnded();

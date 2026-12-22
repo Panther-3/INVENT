@@ -86,7 +86,7 @@ How the two riskiest parts work, and one thing still owed:
    - Sales always count, because they already happened. Selling the same last item on two offline devices keeps both sales, takes stock below zero, and alerts everyone to count the shelf.
    - Stock counts travel as the difference, so sales made meanwhile still count.
    - Product edits merge field by field. If two people change the same field, the first to reach the server stays and the other is told.
-   - Customer and supplier payments need a connection, so the same debt can't be collected twice.
+   - Customer payments taken offline always count too, because the money was handed over. If two devices took the same debt, both are kept and everyone is told about the extra. Supplier payments and purchase orders need a connection.
 
    The app itself also opens with no connection. `public/sw.js` saves its pages, scripts and fonts on each device (never `/api`), and `src/lib/offline/saved-queries.ts` keeps the last figures of every page for the signed-in user until they sign out. This needs a real build (`npm run build`, then `npm start`) and an `https://` address or `localhost`; it is switched off under `npm run dev`. The bottom of the sidebar says when a device is ready.
 

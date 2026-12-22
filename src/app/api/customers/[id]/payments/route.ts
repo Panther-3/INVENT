@@ -3,14 +3,13 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { dbFail, errorCode, fail, requireAny, round2 } from "@/lib/api";
 import { customerAccounts, lockCustomer } from "@/lib/accounts-server";
+import { Refused } from "@/lib/refused";
 
 const schema = z.object({
   id: z.string().min(8).max(64), // made by the browser, so pressing twice saves once
   amount: z.number().positive("Enter an amount above zero."),
   method: z.string().max(40).optional(),
 });
-
-class Refused extends Error {}
 
 /**
  * A customer paying towards what they owe. The balance is checked inside a
@@ -26,7 +25,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const p = parsed.data;
 
   try {
-    const existing = await prisma.accountPayment.findUnique({ where: { id: p.id } });
+    const existing = await prisma.accountPayment.findFirst({ where: { id: p.id, businessId: auth.businessId } });
     if (existing) {
       const [customer] = await customerAccounts(auth.businessId, id);
       return NextResponse.json({ applied: Number(existing.amount), customer });

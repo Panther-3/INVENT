@@ -49,6 +49,14 @@ function withWaiting(base: Product[], items: QueueItem[]): Product[] {
         if (type === "sale") p.quantity -= l.quantity;
         else if (l.restock) p.quantity += l.quantity;
       }
+    } else if (type === "order.create" || type === "order.receive") {
+      if (type === "order.create" && !payload.received) continue;
+      for (const l of (payload.lines as (Line & { unitCost: number })[]) ?? []) {
+        const p = l.productId ? find(l) : undefined;
+        if (!p) continue;
+        p.quantity += l.quantity;
+        if (l.unitCost > 0) p.costPrice = l.unitCost;
+      }
     } else if (type === "product.create") {
       const p = { ...(payload as unknown as Product), id, priced: true, stockKnown: true };
       if (!list.some((x) => x.id === id || x.sku === p.sku)) list = [p, ...list];

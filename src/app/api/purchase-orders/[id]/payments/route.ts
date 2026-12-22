@@ -2,15 +2,14 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { dbFail, errorCode, fail, requireAny, round2 } from "@/lib/api";
-import { lockOrder, paidOnOrder } from "@/lib/accounts-server";
+import { lockOrder, paidOnOrder } from "@/lib/orders-server";
+import { Refused } from "@/lib/refused";
 
 const schema = z.object({
   id: z.string().min(8).max(64), // made by the browser, so pressing twice saves once
   amount: z.number().positive("Enter an amount above zero."),
   method: z.string().max(40).optional(),
 });
-
-class Refused extends Error {}
 
 /** Pay towards one purchase order. The remaining balance is checked under a lock. */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -22,7 +21,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const p = parsed.data;
 
   try {
-    const existing = await prisma.accountPayment.findUnique({ where: { id: p.id } });
+    const existing = await prisma.accountPayment.findFirst({ where: { id: p.id, businessId: auth.businessId } });
     if (existing) return NextResponse.json({ applied: Number(existing.amount) });
 
     const applied = await prisma.$transaction(async (tx) => {

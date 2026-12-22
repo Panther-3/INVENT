@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/api";
+import { errorCode, recordedAt, requireUser } from "@/lib/api";
 
 /**
  * Business-scoped notification feed.
@@ -32,6 +32,9 @@ export async function GET() {
 }
 
 const createSchema = z.object({
+  // Made on the device, so one that is sent twice after a lost reply is stored once.
+  id: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  createdAt: z.string().datetime().optional(), // when it happened, if it had to wait for a connection
   type: z.string().min(1).max(40),
   title: z.string().min(1).max(200),
   body: z.string().max(500).optional(),
@@ -51,6 +54,8 @@ export async function POST(req: Request) {
   try {
     const notification = await prisma.notification.create({
       data: {
+        id: parsed.data.id,
+        createdAt: parsed.data.createdAt ? recordedAt(parsed.data.createdAt) : undefined,
         businessId: auth.businessId,
         type: parsed.data.type,
         title: parsed.data.title,
@@ -60,7 +65,8 @@ export async function POST(req: Request) {
       select: { id: true, type: true, title: true, body: true, href: true, createdAt: true },
     });
     return NextResponse.json({ notification }, { status: 201 });
-  } catch {
+  } catch (e) {
+    if (errorCode(e) === "P2002") return NextResponse.json({ duplicate: true });
     return NextResponse.json({ error: "Database unavailable" }, { status: 501 });
   }
 }

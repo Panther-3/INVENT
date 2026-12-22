@@ -3,8 +3,6 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { round2 } from "@/lib/api";
-import { moveStock, productLookup } from "@/lib/sync-server";
-import type { TokenPayload } from "@/lib/token";
 import type {
   CustomerAccount,
   OrderLine,
@@ -18,8 +16,6 @@ type Db = Prisma.TransactionClient | typeof prisma;
 
 const n = (v: unknown) => Number(v ?? 0);
 export const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : undefined);
-/** A YYYY-MM-DD day as stored in a DATE column. */
-export const asDate = (v: string) => new Date(`${v}T00:00:00.000Z`);
 
 // --- Customers ---------------------------------------------------------------
 
@@ -136,35 +132,6 @@ export async function suppliersData(businessId: string, db: Db = prisma): Promis
   }));
 
   return { suppliers: list, orders: ordersBy, payments: paymentsBy };
-}
-
-/** Lock one purchase order's row for the rest of the transaction. */
-export async function lockOrder(tx: Prisma.TransactionClient, businessId: string, id: string) {
-  const rows = await tx.$queryRaw<{ id: string }[]>`
-    SELECT "id" FROM "PurchaseOrder" WHERE "id" = ${id} AND "businessId" = ${businessId} FOR UPDATE`;
-  return rows.length > 0;
-}
-
-export async function paidOnOrder(tx: Db, orderId: string) {
-  const agg = await tx.accountPayment.aggregate({ where: { purchaseOrderId: orderId }, _sum: { amount: true } });
-  return n(agg._sum.amount);
-}
-
-/** Put a received order's goods into stock; what we paid becomes each product's cost price. */
-export async function receiveLines(
-  tx: Prisma.TransactionClient,
-  auth: TokenPayload,
-  order: { id: string; number: string; lines: unknown }
-) {
-  const lines = (order.lines as OrderLine[]) ?? [];
-  const find = await productLookup(tx, auth.businessId, lines);
-  const changes = lines.flatMap((l) => {
-    const p = l.productId ? find(l) : null;
-    return p ? [{ productId: p.id, delta: Math.round(l.quantity), costPrice: l.unitCost > 0 ? l.unitCost : undefined }] : [];
-  });
-  await moveStock(tx, changes, {
-    type: "STOCK_IN", note: `Received ${order.number}`, userId: auth.sub, operationId: order.id, at: new Date(),
-  });
 }
 
 // --- Supplier details sent from the form -------------------------------------

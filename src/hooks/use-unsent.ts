@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { onQueueChange, queueItems, type QueueItem } from "@/lib/offline/queue";
+import { discarded, onQueueChange, queueItems, type QueueItem } from "@/lib/offline/queue";
 
 /**
  * This user's changes that the figures on screen don't include yet.
@@ -19,7 +19,7 @@ export function useUnsent(userId: string | undefined, figuresAt: number) {
     const read = () => {
       const all = queueItems().filter((i) => i.userId === userId);
       const now = all.filter((i) => !i.rejected);
-      const gone = last.current.filter((i) => !all.some((x) => x.id === i.id)).map((item) => ({ item, at: Date.now() }));
+      const gone = last.current.filter((i) => !all.some((x) => x.id === i.id) && !discarded.has(i.id)).map((item) => ({ item, at: Date.now() }));
       if (gone.length) setJustSent((s) => [...s, ...gone]);
       last.current = now;
       setQueue(now);

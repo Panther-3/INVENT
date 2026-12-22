@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/api";
+import { dbFail, requireUser } from "@/lib/api";
+import { LOGO_MAX_CHARS, LOGO_PATTERN } from "@/lib/logo";
 import { canManageUsers } from "@/lib/session";
 
 const select = {
@@ -19,7 +20,12 @@ export async function GET() {
 
 const patchSchema = z.object({
   name: z.string().trim().min(1).optional(),
-  logoUrl: z.string().nullable().optional(),
+  logoUrl: z
+    .string()
+    .max(LOGO_MAX_CHARS, "That logo is too large. Use a smaller picture.")
+    .regex(LOGO_PATTERN, "That logo isn't a picture the app can use.")
+    .nullable()
+    .optional(),
   address: z.string().nullable().optional(),
   phone: z.string().nullable().optional(),
   email: z.string().trim().email().nullable().optional().or(z.literal("")),
@@ -33,15 +39,18 @@ export async function PATCH(req: Request) {
   if (!canManageUsers(auth.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const parsed = patchSchema.safeParse(await req.json().catch(() => null));
-  if (!parsed.success) return NextResponse.json({ error: "Invalid details" }, { status: 400 });
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return NextResponse.json({ error: issue?.path[0] === "logoUrl" ? issue.message : "Invalid details" }, { status: 400 });
+  }
 
   const data = { ...parsed.data };
   if (data.email === "") data.email = null;
 
-  const business = await prisma.business.update({
-    where: { id: auth.businessId },
-    data,
-    select,
-  });
-  return NextResponse.json({ business });
+  try {
+    const business = await prisma.business.update({ where: { id: auth.businessId }, data, select });
+    return NextResponse.json({ business });
+  } catch (e) {
+    return dbFail(e);
+  }
 }

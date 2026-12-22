@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CloudOff, X } from "lucide-react";
 import { useConnected } from "@/hooks/use-connected";
+import { can } from "@/lib/permissions";
 import { useAuthStore } from "@/store/auth-store";
 import { useProductsStore } from "@/store/products-store";
 import { sendNotices } from "@/lib/notify";
@@ -14,7 +15,7 @@ import {
 
 const LABEL: Record<QueueItem["type"], string> = {
   sale: "Sale", return: "Return", expense: "Expense", payment: "Payment",
-  "product.create": "New product", "product.update": "Product change", "product.delete": "Product removal",
+  "order.create": "Purchase order", "order.receive": "Delivery", "product.create": "New product", "product.update": "Product change", "product.delete": "Product removal",
 };
 const REFRESH = 20_000;
 const RETRY = 3_000; // during an outage, so sales go out as soon as the server is back
@@ -93,7 +94,9 @@ export function OutboxSync() {
   const refused = items.filter((i) => i.rejected);
   // During an outage everything waits, and the bar at the top says so.
   const stuck = connected ? items.filter((i) => i.error && !i.rejected) : [];
-  const others = items.filter((i) => i.userId !== userId && !i.userId.startsWith("dev-"));
+  const others = can(user?.role, "inventory:manage")
+    ? [] // a manager sends them, so they are ordinary waiting changes
+    : items.filter((i) => i.userId !== userId && !i.userId.startsWith("dev-"));
   if (refused.length + stuck.length + others.length + notices.length === 0) return null;
 
   return (
@@ -125,7 +128,7 @@ export function OutboxSync() {
             <span className="font-medium">
               {others.length === 1 ? "1 change" : `${others.length} changes`} by {others[0].userName ?? "another user"}
             </span>{" "}
-            <span className="text-muted-foreground">will be sent when they next sign in on this device.</span>
+            <span className="text-muted-foreground">will be sent when they, or a manager, sign in on this device.</span>
           </p>
         </div>
       )}
@@ -140,7 +143,7 @@ export function OutboxSync() {
             <p className="mt-0.5 text-xs text-muted-foreground">{i.error}</p>
             <div className="mt-1.5 flex gap-3 text-xs font-medium">
               <button onClick={() => void flushQueue(true)} className="text-brand hover:underline">Try again</button>
-              {i.type.startsWith("product.") && (
+              {(i.type.startsWith("product.") || i.type.startsWith("order.")) && (
                 <button onClick={() => discard(i.id)} className="text-muted-foreground hover:text-foreground">Discard</button>
               )}
             </div>

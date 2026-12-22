@@ -58,6 +58,9 @@ export const saveItem = (item: QueueItem) => localStorage.setItem(PREFIX + item.
 export const removeItem = (id: string) => localStorage.removeItem(PREFIX + id);
 export const isQueued = (id: string) => localStorage.getItem(PREFIX + id) !== null;
 
+/** Changes the user threw away. They left the queue without being sent. */
+export const discarded = new Set<string>();
+
 export const announceQueue = () => window.dispatchEvent(new Event(CHANGED));
 
 /** Runs `fn` when the queue changes here, or (otherTab = true) in another tab. */

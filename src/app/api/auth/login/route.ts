@@ -3,12 +3,16 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { verifyPassword } from "@/lib/auth";
 import { dbFail, fail } from "@/lib/api";
+import { allowTry, signedInOk } from "@/lib/login-limit";
 import { setAuthCookie } from "@/lib/session";
 
 const schema = z.object({
   email: z.string().trim().email(),
   password: z.string().min(1),
 });
+
+// A well-formed hash that no password matches.
+const NOBODY = "$2a$10$" + "0".repeat(53);
 
 /**
  * Check an email and password. The login itself is the httpOnly cookie; the
@@ -19,14 +23,20 @@ export async function POST(req: Request) {
   if (!parsed.success) return fail(400, "Enter your email and password.");
   const { email, password } = parsed.data;
 
+  if (!allowTry(email)) return fail(429, "Too many wrong passwords. Wait a minute, then try again.");
+
   try {
     const user = await prisma.user.findFirst({
       where: { email: { equals: email, mode: "insensitive" } },
       include: { business: true },
     });
-    if (!user || !user.isActive || !(await verifyPassword(password, user.passwordHash))) {
+    // Always check a password, so the time taken doesn't reveal which emails exist.
+    const right = await verifyPassword(password, user?.passwordHash ?? NOBODY);
+    if (!user || !user.isActive || !right) {
       return fail(401, "Invalid email or password");
     }
+
+    signedInOk(email);
 
     const res = NextResponse.json({
       user: {

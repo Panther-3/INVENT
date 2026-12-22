@@ -57,6 +57,7 @@ export interface SupplierOrder {
   receivedDate?: string;
   reference?: string;
   notes?: string;
+  waiting?: boolean; // some of this is still on this device only
 }
 
 export interface SupplierPayment {
@@ -65,6 +66,7 @@ export interface SupplierPayment {
   amount: number;
   orderNumber: string | null;
   method: string | null;
+  waiting?: boolean;
 }
 
 export interface SupplierAccount {

@@ -37,7 +37,8 @@ export function Topbar() {
       left > 0 &&
       !confirm(
         `${left} ${left === 1 ? "change hasn't" : "changes haven't"} reached the server yet. ` +
-          "They stay on this device and are sent when you sign in here again.\n\nSign out anyway?"
+          `${left === 1 ? "It stays on this device and is" : "They stay on this device and are"} sent when you or a manager sign in here.` +
+          "\n\nSign out anyway?"
       )
     ) {
       setLeaving(false);
