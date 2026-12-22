@@ -79,6 +79,8 @@ model Business {
   expenses    Expense[]
   saleReturns SaleReturn[]
   accountPayments AccountPayment[]
+  purchaseOrders PurchaseOrder[]
+  documents   Document[]
   notifications Notification[]
   auditLogs   AuditLog[]
 }
@@ -100,6 +102,8 @@ model User {
   expenses     Expense[]
   saleReturns  SaleReturn[]
   accountPayments AccountPayment[]
+  purchaseOrders PurchaseOrder[]
+  documents    Document[]
   auditLogs    AuditLog[]
 
   @@index([businessId])
@@ -241,10 +245,16 @@ model Customer {
   email         String?
   phone         String?
   loyaltyPoints Int      @default(0)
-  creditBalance Decimal  @default(0) @db.Decimal(12, 2)
+  creditBalance Decimal  @default(0) @db.Decimal(12, 2) // unused: the balance is worked out from payments
+  // Figures brought forward when the customer was set up. The balance owed is
+  // openingBalance minus their payments; spent and orders add their recorded sales.
+  openingBalance Decimal @default(0) @db.Decimal(12, 2)
+  openingSpent   Decimal @default(0) @db.Decimal(12, 2)
+  openingOrders  Int     @default(0)
   createdAt     DateTime @default(now())
 
   sales         Sale[]
+  payments      AccountPayment[]
 
   @@index([businessId])
 }
@@ -258,9 +268,14 @@ model Supplier {
   email       String?
   phone       String?
   address     String?
+  categories  String[]  @default([])
+  rating      Decimal   @default(0) @db.Decimal(2, 1)
+  onTimePct   Int       @default(0)
   createdAt   DateTime  @default(now())
 
   products    Product[]
+  purchaseOrders PurchaseOrder[]
+  payments    AccountPayment[]
 
   @@index([businessId])
 }
@@ -323,7 +338,66 @@ model AccountPayment {
   amount       Decimal            @db.Decimal(12, 2)
   recordedById String
   recordedBy   User               @relation(fields: [recordedById], references: [id])
+  // Who the payment belongs to. Kept on the payment (not as a running total) so
+  // every balance is worked out from the same records on every device.
+  customerId      String?
+  customer        Customer?      @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplierId      String?
+  supplier        Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  purchaseOrderId String?
+  purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
   createdAt    DateTime           @default(now())
+
+  @@index([businessId])
+  @@index([customerId])
+  @@index([purchaseOrderId])
+}
+
+enum PurchaseOrderStatus {
+  ORDERED
+  RECEIVED
+}
+
+model PurchaseOrder {
+  id           String              @id @default(cuid())
+  businessId   String
+  business     Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  supplierId   String
+  supplier     Supplier            @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  number       String              // PO-1044
+  status       PurchaseOrderStatus @default(ORDERED)
+  orderDate    DateTime            @db.Date
+  expectedDate DateTime?           @db.Date
+  receivedDate DateTime?           @db.Date
+  reference    String?             // supplier's invoice or waybill number
+  notes        String?
+  lines        Json                // [{ productId?, name, quantity, unitCost }]
+  total        Decimal             @db.Decimal(12, 2)
+  createdById  String
+  createdBy    User                @relation(fields: [createdById], references: [id])
+  createdAt    DateTime            @default(now())
+
+  payments     AccountPayment[]
+
+  @@unique([businessId, number])
+  @@index([supplierId])
+}
+
+// Company files. Contents are kept in the database so every user and device
+// sees the same documents and they're backed up with everything else.
+model Document {
+  id           String   @id @default(cuid())
+  businessId   String
+  business     Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name         String
+  category     String   @default("Other")
+  mimeType     String
+  size         Int
+  data         Bytes
+  uploadedById String
+  uploadedBy   User     @relation(fields: [uploadedById], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @default(now()) @updatedAt
 
   @@index([businessId])
 }

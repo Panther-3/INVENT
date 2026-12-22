@@ -1,12 +1,17 @@
 {
-  "name": "BusinessFlow ERP",
-  "short_name": "BusinessFlow",
-  "description": "Offline-first ERP for small and medium businesses.",
+  "name": "Canada's Ventures ERP",
+  "short_name": "Canada's ERP",
+  "description": "Canada's Ventures ERP: inventory, point of sale, customers, suppliers and finance.",
   "start_url": "/dashboard",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
   "icons": [
-    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
   ]
 }

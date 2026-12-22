@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { dbFail, fail, requireAny } from "@/lib/api";
+import { dbFail, readRange, requireAny } from "@/lib/api";
 import {
   EMPTY_FIGURES,
   STOCK_PURCHASE_CATEGORY,
@@ -14,13 +13,6 @@ import {
 const MAX_TRANSACTIONS = 1000;
 const DAY_MS = 86_400_000;
 
-const query = z.object({
-  from: z.string().datetime(),
-  to: z.string().datetime(),
-  // Minutes ahead of UTC, so "a day" means the shop's day.
-  tz: z.coerce.number().int().min(-840).max(840),
-});
-
 // Prisma stores UTC in columns without a time zone. Passing plain UTC text and
 // casting keeps the comparison independent of the database's own time zone.
 const utc = (d: Date) => d.toISOString().slice(0, 23).replace("T", " ");
@@ -29,13 +21,9 @@ const utc = (d: Date) => d.toISOString().slice(0, 23).replace("T", " ");
 export async function GET(req: Request) {
   const auth = await requireAny("finance:view", "reports:view");
   if (auth instanceof NextResponse) return auth;
-  const parsed = query.safeParse(Object.fromEntries(new URL(req.url).searchParams));
-  if (!parsed.success) return fail(400, "Invalid date range");
-
-  const from = new Date(parsed.data.from);
-  const to = new Date(parsed.data.to);
-  if (to < from) return fail(400, "The end date is before the start date");
-  const { tz } = parsed.data;
+  const range = readRange(req);
+  if (range instanceof NextResponse) return range;
+  const { from, to, tz } = range;
   const biz = auth.businessId;
 
   const previousDays = Math.max(1, Math.round((to.getTime() - from.getTime()) / DAY_MS));

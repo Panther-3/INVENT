@@ -44,12 +44,13 @@ export interface QueueItem {
   createdAt: number;
 }
 
-export class BusinessFlowDB extends Dexie {
+export class CanadasVenturesDB extends Dexie {
   products!: Table<LocalProduct, string>;
   sales!: Table<LocalSale, string>;
   queue!: Table<QueueItem, string>;
 
   constructor() {
+    // Keep the original storage name so data already saved on devices is still found.
     super("businessflow");
     this.version(1).stores({
       products: "id, sku, syncStatus, updatedAt",
@@ -60,11 +61,11 @@ export class BusinessFlowDB extends Dexie {
 }
 
 // Lazily instantiated so it never runs during SSR.
-let _db: BusinessFlowDB | null = null;
-export function getDB(): BusinessFlowDB {
+let _db: CanadasVenturesDB | null = null;
+export function getDB(): CanadasVenturesDB {
   if (typeof window === "undefined") {
     throw new Error("getDB() must only be called in the browser");
   }
-  if (!_db) _db = new BusinessFlowDB();
+  if (!_db) _db = new CanadasVenturesDB();
   return _db;
 }

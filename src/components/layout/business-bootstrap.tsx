@@ -24,6 +24,7 @@ export function BusinessBootstrap() {
           name: business.name ?? "",
           currency: business.currency ?? "GHS",
           logo: business.logoUrl ?? null,
+          loaded: true,
         });
         // Keep the cached session name in step with the saved business name.
         const auth = useAuthStore.getState();
@@ -32,6 +33,8 @@ export function BusinessBootstrap() {
         }
       } catch {
         /* offline or no backend — keep defaults */
+      } finally {
+        if (!cancelled) setBusiness({ loaded: true });
       }
     })();
     return () => { cancelled = true; };

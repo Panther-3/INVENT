@@ -119,7 +119,24 @@ function BusinessSection() {
     if (!file) return;
     if (file.size > 1_048_576) { setMsg({ tone: "error", text: "Please choose an image under 1 MB." }); return; }
     const reader = new FileReader();
-    reader.onload = () => setForm((f) => ({ ...f, logoUrl: reader.result as string }));
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      // The logo shows on every page (sidebar), so keep it small: photos are
+      // scaled down to 256px. SVGs are already small and stay sharp as they are.
+      if (file.type === "image/svg+xml") return setForm((f) => ({ ...f, logoUrl: dataUrl }));
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, 256 / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const small = canvas.toDataURL("image/png");
+        setForm((f) => ({ ...f, logoUrl: small.length < dataUrl.length ? small : dataUrl }));
+      };
+      img.onerror = () => setMsg({ tone: "error", text: "That image couldn't be read. Try a PNG or JPG." });
+      img.src = dataUrl;
+    };
     reader.readAsDataURL(file);
     e.target.value = "";
   }
@@ -156,7 +173,7 @@ function BusinessSection() {
           <div className="flex size-16 items-center justify-center overflow-hidden rounded-xl bg-brand/10 text-xl font-semibold text-brand">
             {form.logoUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={form.logoUrl} alt="Logo" className="size-full object-cover" />
+              <img src={form.logoUrl} alt="Logo" className="size-full object-contain" />
             ) : (initials || "?")}
           </div>
           <div>

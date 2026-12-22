@@ -35,7 +35,7 @@ const SEED: Notification[] = [
   { id: "seed-pay", kind: "payment", title: "Payment received", body: "Kwabena Osei paid ₵500 toward their balance.", href: "/customers", createdAt: ago(140), read: false },
   { id: "seed-order", kind: "order", title: "Purchase order received", body: "PO-1043 from AutoParts Ghana Ltd — ₵1,850.", href: "/suppliers", createdAt: ago(520), read: true },
   { id: "seed-doc", kind: "document", title: "New document uploaded", body: "Q2 Stock Count.xlsx was added to Documents.", href: "/documents", createdAt: ago(1500), read: true },
-  { id: "seed-welcome", kind: "system", title: "Welcome to BusinessFlow", body: "Your workspace is ready — explore the modules from the sidebar.", createdAt: ago(2880), read: true },
+  { id: "seed-welcome", kind: "system", title: "Welcome to Canada's Ventures ERP", body: "Your workspace is ready — explore the modules from the sidebar.", createdAt: ago(2880), read: true },
 ];
 
 interface NotificationsState {
@@ -69,6 +69,22 @@ export const useNotificationsStore = create<NotificationsState>()(
       remove: (id) => set((s) => ({ items: s.items.filter((x) => x.id !== id) })),
       clearAll: () => set({ items: [] }),
     }),
-    { name: "businessflow-notifications", version: 1 }
+    {
+      name: "businessflow-notifications", // storage key kept so saved notifications aren't lost
+      version: 2,
+      // v2: the app was renamed; update the old welcome message on devices that saved it.
+      migrate: (persisted, version) => {
+        const state = persisted as NotificationsState;
+        if (version < 2 && Array.isArray(state?.items)) {
+          return {
+            ...state,
+            items: state.items.map((n) =>
+              n.title === "Welcome to BusinessFlow" ? { ...n, title: "Welcome to Canada's Ventures ERP" } : n
+            ),
+          };
+        }
+        return state;
+      },
+    }
   )
 );

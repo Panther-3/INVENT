@@ -58,7 +58,7 @@ async function main() {
   await prisma.business.upsert({
     where: { id: BUSINESS_ID },
     update: {},
-    create: { id: BUSINESS_ID, name: "BusinessFlow Demo", currency: "GHS" },
+    create: { id: BUSINESS_ID, name: "Canada's Ventures", currency: "GHS" },
   });
 
   const categoryNames = [...new Set(valid.map((v) => v.category))];

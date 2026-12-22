@@ -8,8 +8,7 @@ import {
 } from "lucide-react";
 import { useNotificationsStore, type NotificationKind } from "@/store/notifications-store";
 import { useProductsStore } from "@/store/products-store";
-import { useCustomersStore } from "@/store/customers-store";
-import { useSuppliersStore } from "@/store/suppliers-store";
+import { useCustomers, useSuppliersData } from "@/hooks/use-accounts";
 import { formatCurrency, formatNumber, cn } from "@/lib/utils";
 
 const KIND_STYLE: Record<NotificationKind, { icon: typeof Bell; tone: string }> = {
@@ -221,14 +220,14 @@ export function NotificationCenter() {
     }
   };
 
-  // Live "needs attention" figures, always current from the data stores.
+  // Live "needs attention" figures. Balances come from the database (only for roles that can see them).
   const products = useProductsStore((s) => s.products);
-  const customers = useCustomersStore((s) => s.customers);
-  const suppliers = useSuppliersStore((s) => s.suppliers);
+  const customers = useCustomers().data;
+  const suppliers = useSuppliersData().data?.suppliers;
 
   const lowStock = products.filter((p) => p.stockKnown && p.quantity <= p.reorderLevel).length;
-  const owed = customers.reduce((sum, c) => sum + c.creditBalance, 0);
-  const payables = suppliers.reduce((sum, s) => sum + s.outstanding, 0);
+  const owed = (customers ?? []).reduce((sum, c) => sum + c.creditBalance, 0);
+  const payables = (suppliers ?? []).reduce((sum, s) => sum + s.outstanding, 0);
 
   useEffect(() => {
     if (!open) return;

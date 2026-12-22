@@ -24,6 +24,26 @@ export async function POST(req: Request) {
   if (auth instanceof NextResponse) return auth;
 
   try {
+    // Older screens sent payments by name only. Link them to the account they belong to.
+    const links: { customerId?: string; supplierId?: string; purchaseOrderId?: string } = {};
+    const byName = { businessId: auth.businessId, name: { equals: p.partyName.trim(), mode: "insensitive" as const } };
+    if (p.type === "CUSTOMER") {
+      const matches = await prisma.customer.findMany({ where: byName, select: { id: true }, take: 2 });
+      if (matches.length === 1) links.customerId = matches[0].id;
+    } else {
+      const matches = await prisma.supplier.findMany({ where: byName, select: { id: true }, take: 2 });
+      if (matches.length === 1) {
+        links.supplierId = matches[0].id;
+        if (p.reference) {
+          const order = await prisma.purchaseOrder.findFirst({
+            where: { businessId: auth.businessId, supplierId: matches[0].id, number: p.reference },
+            select: { id: true },
+          });
+          if (order) links.purchaseOrderId = order.id;
+        }
+      }
+    }
+
     await prisma.accountPayment.create({
       data: {
         id: p.id,
@@ -35,6 +55,7 @@ export async function POST(req: Request) {
         method: p.method || null,
         amount: round2(p.amount),
         createdAt: recordedAt(p.createdAt),
+        ...links,
       },
     });
     return NextResponse.json({ id: p.id }, { status: 201 });

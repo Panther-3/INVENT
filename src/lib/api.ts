@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import type { TokenPayload } from "@/lib/auth";
 import { can, type Permission } from "@/lib/permissions";
 import { getAuth } from "@/lib/session";
@@ -32,7 +33,7 @@ export function dbFail(e: unknown) {
     err.name === "PrismaClientValidationError" ||
     err instanceof TypeError;
   if (outdated) {
-    return fail(503, "The database needs updating: run database/002-finance.sql in pgAdmin, then npx prisma generate, and restart the app.");
+    return fail(503, "The database needs updating: run the newest SQL update from the database folder in pgAdmin, then npx prisma generate, and restart the app.");
   }
   if (err.code === "P2003") {
     return fail(401, "Your login no longer exists in the database. Sign out and sign in again.");
@@ -47,4 +48,35 @@ export function recordedAt(iso: string): Date {
   const now = new Date();
   const d = new Date(iso);
   return d > now ? now : d;
+}
+
+const rangeQuery = z.object({
+  from: z.string().datetime(),
+  to: z.string().datetime(),
+  // Minutes ahead of UTC, so "a day" means the shop's day.
+  tz: z.coerce.number().int().min(-840).max(840).default(0),
+});
+
+/**
+ * The from/to range of a GET request. Opening the address with no dates (for
+ * example straight in the browser) gives this month so far.
+ */
+export function readRange(req: Request): { from: Date; to: Date; tz: number } | NextResponse {
+  const q = new URL(req.url).searchParams;
+  const parsed = rangeQuery.safeParse({
+    from: q.get("from") ?? undefined,
+    to: q.get("to") ?? undefined,
+    tz: q.get("tz") ?? undefined,
+  });
+  if (!q.has("from") && !q.has("to")) {
+    const tz = parsed.success ? parsed.data.tz : 0;
+    const local = new Date(Date.now() + tz * 60_000);
+    const from = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1) - tz * 60_000);
+    return { from, to: new Date(), tz };
+  }
+  if (!parsed.success) return fail(400, "Those dates couldn't be read. Pick the dates again.");
+  const from = new Date(parsed.data.from);
+  const to = new Date(parsed.data.to);
+  if (to < from) return fail(400, "The end date is before the start date.");
+  return { from, to, tz: parsed.data.tz };
 }

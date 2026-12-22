@@ -30,7 +30,7 @@ export interface OutboxItem {
 }
 
 // crypto.randomUUID only exists on https/localhost; shop PCs may use a LAN address.
-function newId(): string {
+export function newId(): string {
   const b = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }

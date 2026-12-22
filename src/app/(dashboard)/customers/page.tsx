@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   Plus,
@@ -12,22 +12,24 @@ import {
   Phone,
   Mail,
   X,
+  Loader2,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Drawer } from "@/components/ui/drawer";
-import { customerPurchases, type Customer } from "@/lib/mock-data";
-import { useCustomersStore, type Payment } from "@/store/customers-store";
+import { QueryState } from "@/components/shared/query-state";
+import { useCustomer, useCustomers, useRefreshAccounts } from "@/hooks/use-accounts";
 import { useNotificationsStore } from "@/store/notifications-store";
-import { record } from "@/lib/outbox";
+import { useAuthStore } from "@/store/auth-store";
+import { can } from "@/lib/permissions";
+import { send } from "@/lib/http";
+import { newId } from "@/lib/outbox";
+import { PAY_METHODS, type CustomerAccount } from "@/lib/accounts";
 import { formatCurrency, formatNumber, cn, downloadCSV } from "@/lib/utils";
 
 type Segment = "all" | "owing" | "settled" | "vip";
-
-// Stable reference so the store selector doesn't return a fresh [] each render.
-const EMPTY_PAYMENTS: Payment[] = [];
 
 const SEGMENTS: { value: Segment; label: string }[] = [
   { value: "all", label: "All" },
@@ -36,13 +38,18 @@ const SEGMENTS: { value: Segment; label: string }[] = [
   { value: "vip", label: "VIP" },
 ];
 
+const EMPTY: CustomerAccount[] = [];
+
+const when = (iso: string) =>
+  new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
 function tierOf(spent: number) {
   if (spent >= 4000) return { label: "Gold", variant: "warning" as const };
   if (spent >= 1500) return { label: "Silver", variant: "muted" as const };
   return { label: "Bronze", variant: "outline" as const };
 }
 
-function inSegment(c: Customer, seg: Segment) {
+function inSegment(c: CustomerAccount, seg: Segment) {
   if (seg === "owing") return c.creditBalance > 0;
   if (seg === "settled") return c.creditBalance <= 0;
   if (seg === "vip") return c.totalSpent >= 2000;
@@ -50,15 +57,18 @@ function inSegment(c: Customer, seg: Segment) {
 }
 
 export default function CustomersPage() {
-  const customers = useCustomersStore((s) => s.customers);
-  const payments = useCustomersStore((s) => s.payments);
-  const addCustomer = useCustomersStore((s) => s.addCustomer);
+  const { data, error, refetch, isPending } = useCustomers();
+  const customers = data ?? EMPTY;
+  const refresh = useRefreshAccounts();
+  const canManage = useAuthStore((s) => can(s.user?.role, "customers:manage"));
   const notifyAdd = useNotificationsStore((s) => s.add);
 
   const [query, setQuery] = useState("");
   const [segment, setSegment] = useState<Segment>("all");
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState({ name: "", phone: "", email: "", openingBalance: "" });
+  const [addError, setAddError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
@@ -72,33 +82,33 @@ export default function CustomersPage() {
 
   const totalOutstanding = customers.reduce((s, c) => s + c.creditBalance, 0);
   const owingCount = customers.filter((c) => c.creditBalance > 0).length;
-  const totalCollected = Object.values(payments)
-    .flat()
-    .reduce((s, p) => s + p.amount, 0);
+  const totalCollected = customers.reduce((s, c) => s + c.collected, 0);
 
-  function submitCustomer() {
-    if (!draft.name.trim()) return;
-    addCustomer({
-      name: draft.name.trim(),
-      phone: draft.phone.trim(),
-      email: draft.email.trim(),
-      openingBalance: Number(draft.openingBalance || 0),
-    });
-    notifyAdd({
-      kind: "customer",
-      title: "Customer added",
-      body: draft.name.trim(),
-      href: "/customers",
-    });
-    setDraft({ name: "", phone: "", email: "", openingBalance: "" });
-    setAdding(false);
+  async function submitCustomer() {
+    const name = draft.name.trim();
+    if (!name) return setAddError("Enter the customer's name.");
+    const openingBalance = draft.openingBalance.trim() === "" ? 0 : Number(draft.openingBalance);
+    if (!(openingBalance >= 0)) return setAddError("The opening balance must be 0 or more.");
+    setSaving(true);
+    setAddError("");
+    try {
+      await send("POST", "/api/customers", { name, phone: draft.phone.trim(), email: draft.email.trim(), openingBalance });
+      await refresh();
+      notifyAdd({ kind: "customer", title: "Customer added", body: name, href: "/customers" });
+      setDraft({ name: "", phone: "", email: "", openingBalance: "" });
+      setAdding(false);
+    } catch (e) {
+      setAddError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
   }
 
   function exportCsv() {
     downloadCSV(
       "credit-customers",
-      ["Name", "Phone", "Email", "Total spent", "Orders", "Outstanding", "Last purchase"],
-      filtered.map((c) => [c.name, c.phone, c.email, c.totalSpent, c.orders, c.creditBalance, c.lastPurchase])
+      ["Name", "Phone", "Email", "Total spent", "Orders", "Outstanding", "Collected"],
+      filtered.map((c) => [c.name, c.phone, c.email, c.totalSpent, c.orders, c.creditBalance, c.collected])
     );
   }
 
@@ -110,123 +120,148 @@ export default function CustomersPage() {
           <p className="text-sm text-muted-foreground">People we supply on credit — track what each owes and record repayments.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={exportCsv}>
+          <Button variant="outline" size="sm" onClick={exportCsv} disabled={!data}>
             <Download className="size-4" /> Export
           </Button>
-          <Button size="sm" onClick={() => setAdding((a) => !a)}>
-            {adding ? <X className="size-4" /> : <Plus className="size-4" />}
-            {adding ? "Cancel" : "Add customer"}
-          </Button>
+          {canManage && (
+            <Button
+              size="sm"
+              onClick={() => {
+                setAdding((a) => !a);
+                setAddError("");
+              }}
+            >
+              {adding ? <X className="size-4" /> : <Plus className="size-4" />}
+              {adding ? "Cancel" : "Add customer"}
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* KPIs */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Kpi icon={Users} label="Total customers" value={formatNumber(customers.length)} />
-        <Kpi icon={CreditCard} label="Owing" value={formatNumber(owingCount)} />
-        <Kpi icon={Banknote} label="Total outstanding" value={formatCurrency(totalOutstanding)} tone={totalOutstanding > 0 ? "destructive" : undefined} />
-        <Kpi icon={Wallet} label="Collected" value={formatCurrency(totalCollected)} tone="brand" />
-      </div>
-
-      <Card className="overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
-          <div className="relative max-w-sm flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name, phone, or email…"
-              className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none focus:border-brand focus:bg-background"
-            />
+      {!data ? (
+        <QueryState error={isPending ? null : error} onRetry={() => refetch()} />
+      ) : (
+        <>
+          {/* KPIs */}
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <Kpi icon={Users} label="Total customers" value={formatNumber(customers.length)} />
+            <Kpi icon={CreditCard} label="Owing" value={formatNumber(owingCount)} />
+            <Kpi icon={Banknote} label="Total outstanding" value={formatCurrency(totalOutstanding)} tone={totalOutstanding > 0 ? "destructive" : undefined} />
+            <Kpi icon={Wallet} label="Collected" value={formatCurrency(totalCollected)} tone="brand" />
           </div>
-          <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/50 p-1">
-            {SEGMENTS.map((s) => (
-              <button
-                key={s.value}
-                onClick={() => setSegment(s.value)}
-                className={cn(
-                  "rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
-                  s.value === segment ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        </div>
 
-        {adding && (
-          <div className="grid gap-3 border-b border-border bg-muted/20 p-4 sm:grid-cols-[2fr_1fr_2fr_1fr_auto]">
-            <Input placeholder="Full name" value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} />
-            <Input placeholder="Phone" value={draft.phone} onChange={(e) => setDraft((d) => ({ ...d, phone: e.target.value }))} />
-            <Input placeholder="Email" type="email" value={draft.email} onChange={(e) => setDraft((d) => ({ ...d, email: e.target.value }))} />
-            <Input placeholder="Opening balance ₵" type="number" min={0} value={draft.openingBalance} onChange={(e) => setDraft((d) => ({ ...d, openingBalance: e.target.value }))} />
-            <Button onClick={submitCustomer}>Add</Button>
-          </div>
-        )}
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <th className="px-5 py-3 font-medium">Customer</th>
-                <th className="px-5 py-3 font-medium">Tier</th>
-                <th className="px-5 py-3 text-right font-medium">Total spent</th>
-                <th className="px-5 py-3 text-right font-medium">Orders</th>
-                <th className="px-5 py-3 text-right font-medium">Outstanding</th>
-                <th className="px-5 py-3 font-medium">Last seen</th>
-                <th className="px-5 py-3 text-right font-medium">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((c) => {
-                const tier = tierOf(c.totalSpent);
-                return (
-                  <tr
-                    key={c.id}
-                    onClick={() => setSelectedId(c.id)}
-                    className="cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/40"
+          <Card className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
+              <div className="relative max-w-sm flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search name, phone, or email…"
+                  className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none focus:border-brand focus:bg-background"
+                />
+              </div>
+              <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/50 p-1">
+                {SEGMENTS.map((s) => (
+                  <button
+                    key={s.value}
+                    onClick={() => setSegment(s.value)}
+                    className={cn(
+                      "rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
+                      s.value === segment ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                    )}
                   >
-                    <td className="px-5 py-3">
-                      <div className="flex items-center gap-3">
-                        <div className="flex size-8 items-center justify-center rounded-full bg-brand/10 text-xs font-semibold text-brand">
-                          {c.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}
-                        </div>
-                        <div>
-                          <p className="font-medium">{c.name}</p>
-                          <p className="text-xs text-muted-foreground">{c.phone}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-5 py-3"><Badge variant={tier.variant}>{tier.label}</Badge></td>
-                    <td className="px-5 py-3 text-right font-medium tabular-nums">{formatCurrency(c.totalSpent)}</td>
-                    <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{c.orders}</td>
-                    <td className={cn("px-5 py-3 text-right tabular-nums", c.creditBalance > 0 ? "font-medium text-destructive" : "text-muted-foreground")}>
-                      {c.creditBalance > 0 ? formatCurrency(c.creditBalance) : "Settled"}
-                    </td>
-                    <td className="px-5 py-3 text-muted-foreground">{c.lastPurchase}</td>
-                    <td className="px-5 py-3 text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={c.creditBalance <= 0}
-                        onClick={(e) => { e.stopPropagation(); setSelectedId(c.id); }}
-                      >
-                        Take payment
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              })}
-              {filtered.length === 0 && (
-                <tr><td colSpan={7} className="px-5 py-12 text-center text-muted-foreground">No customers match your filters.</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-      <CustomerDrawer customerId={selectedId} onClose={() => setSelectedId(null)} />
+            {adding && (
+              <div className="space-y-2 border-b border-border bg-muted/20 p-4">
+                <div className="grid gap-3 sm:grid-cols-[2fr_1fr_2fr_1fr_auto]">
+                  <Input placeholder="Full name" value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} />
+                  <Input placeholder="Phone" value={draft.phone} onChange={(e) => setDraft((d) => ({ ...d, phone: e.target.value }))} />
+                  <Input placeholder="Email" type="email" value={draft.email} onChange={(e) => setDraft((d) => ({ ...d, email: e.target.value }))} />
+                  <Input placeholder="Opening balance ₵" type="number" min={0} value={draft.openingBalance} onChange={(e) => setDraft((d) => ({ ...d, openingBalance: e.target.value }))} />
+                  <Button onClick={submitCustomer} disabled={saving}>
+                    {saving && <Loader2 className="size-4 animate-spin" />} Add
+                  </Button>
+                </div>
+                {addError && <p className="text-xs text-destructive">{addError}</p>}
+              </div>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
+                    <th className="px-5 py-3 font-medium">Customer</th>
+                    <th className="px-5 py-3 font-medium">Tier</th>
+                    <th className="px-5 py-3 text-right font-medium">Total spent</th>
+                    <th className="px-5 py-3 text-right font-medium">Orders</th>
+                    <th className="px-5 py-3 text-right font-medium">Outstanding</th>
+                    <th className="px-5 py-3 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((c) => {
+                    const tier = tierOf(c.totalSpent);
+                    return (
+                      <tr
+                        key={c.id}
+                        onClick={() => setSelectedId(c.id)}
+                        className="cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/40"
+                      >
+                        <td className="px-5 py-3">
+                          <div className="flex items-center gap-3">
+                            <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-brand/10 text-xs font-semibold text-brand">
+                              {c.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}
+                            </div>
+                            <div>
+                              <p className="font-medium">{c.name}</p>
+                              <p className="text-xs text-muted-foreground">{c.phone}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-5 py-3"><Badge variant={tier.variant}>{tier.label}</Badge></td>
+                        <td className="px-5 py-3 text-right font-medium tabular-nums">{formatCurrency(c.totalSpent)}</td>
+                        <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{c.orders}</td>
+                        <td className={cn("px-5 py-3 text-right tabular-nums", c.creditBalance > 0 ? "font-medium text-destructive" : "text-muted-foreground")}>
+                          {c.creditBalance > 0 ? formatCurrency(c.creditBalance) : "Settled"}
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={c.creditBalance <= 0}
+                            onClick={(e) => { e.stopPropagation(); setSelectedId(c.id); }}
+                          >
+                            Take payment
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-5 py-12 text-center text-muted-foreground">
+                        {customers.length === 0 ? "No customers yet." : "No customers match your filters."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
+      )}
+
+      <CustomerDrawer
+        customerId={selectedId}
+        fallback={customers.find((c) => c.id === selectedId) ?? null}
+        onClose={() => setSelectedId(null)}
+      />
     </div>
   );
 }
@@ -243,31 +278,64 @@ function Kpi({ icon: Icon, label, value, tone }: { icon: typeof Users; label: st
   );
 }
 
-function CustomerDrawer({ customerId, onClose }: { customerId: string | null; onClose: () => void }) {
-  const customer = useCustomersStore((s) => s.customers.find((c) => c.id === customerId) ?? null);
-  const paymentList = useCustomersStore((s) => (customerId ? s.payments[customerId] : undefined)) ?? EMPTY_PAYMENTS;
-  const recordPayment = useCustomersStore((s) => s.recordPayment);
+function CustomerDrawer({
+  customerId,
+  fallback,
+  onClose,
+}: {
+  customerId: string | null;
+  fallback: CustomerAccount | null;
+  onClose: () => void;
+}) {
+  const detail = useCustomer(customerId);
+  const refresh = useRefreshAccounts();
   const notify = useNotificationsStore((s) => s.add);
-
-  const history = customerId ? customerPurchases[customerId] ?? [] : [];
+  // The freshest figures we have: the detail once loaded, else the list row.
+  const customer = detail.data?.customer.id === customerId ? detail.data.customer : fallback;
+  const payments = detail.data?.customer.id === customerId ? detail.data.payments : [];
+  const purchases = detail.data?.customer.id === customerId ? detail.data.purchases : [];
   const tier = customer ? tierOf(customer.totalSpent) : null;
 
   const [amount, setAmount] = useState("");
-  useEffect(() => setAmount(""), [customerId]);
+  const [method, setMethod] = useState(PAY_METHODS[0]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  // One id per payment attempt, kept until it's saved, so a retry never pays twice.
+  const pendingId = useRef<string | null>(null);
 
-  function pay(value: number) {
-    if (!customer || value <= 0) return;
-    const applied = Math.min(value, customer.creditBalance);
-    recordPayment(customer.id, value);
+  useEffect(() => {
     setAmount("");
-    if (applied > 0) {
-      record("/api/payments", { type: "CUSTOMER", partyName: customer.name, amount: applied });
-      notify({
-        kind: "payment",
-        title: "Payment received",
-        body: `${customer.name} paid ${formatCurrency(applied)}`,
-        href: "/customers",
+    setMessage(null);
+    pendingId.current = null;
+  }, [customerId]);
+
+  async function pay(value: number) {
+    if (!customer || !(value > 0) || busy) return;
+    pendingId.current ??= newId();
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await send<{ applied: number }>("POST", `/api/customers/${encodeURIComponent(customer.id)}/payments`, {
+        id: pendingId.current,
+        amount: value,
+        method,
       });
+      pendingId.current = null;
+      setAmount("");
+      setMessage({
+        text:
+          res.applied < value
+            ? `Recorded ${formatCurrency(res.applied)} — that was all ${customer.name} still owed.`
+            : `Recorded ${formatCurrency(res.applied)}.`,
+      });
+      notify({ kind: "payment", title: "Payment received", body: `${customer.name} paid ${formatCurrency(res.applied)}`, href: "/customers" });
+    } catch (e) {
+      // Refused by the server (e.g. someone else already took it): start a fresh attempt next time.
+      if (!(e as Error).message.startsWith("Can't reach")) pendingId.current = null;
+      setMessage({ text: (e as Error).message, error: true });
+    } finally {
+      await refresh();
+      setBusy(false);
     }
   }
 
@@ -276,7 +344,7 @@ function CustomerDrawer({ customerId, onClose }: { customerId: string | null; on
       open={!!customer}
       onClose={onClose}
       title={customer?.name}
-      subtitle={customer ? `${customer.orders} orders · ${customer.phone}` : undefined}
+      subtitle={customer ? `${customer.orders} orders${customer.phone ? ` · ${customer.phone}` : ""}` : undefined}
     >
       {customer && (
         <div className="space-y-6">
@@ -296,8 +364,8 @@ function CustomerDrawer({ customerId, onClose }: { customerId: string | null; on
               </p>
             </div>
             {customer.creditBalance > 0 && (
-              <div className="mt-3 flex gap-2">
-                <div className="relative flex-1">
+              <div className="mt-3 flex flex-wrap gap-2">
+                <div className="relative min-w-[8rem] flex-1">
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">₵</span>
                   <input
                     type="number"
@@ -310,17 +378,28 @@ function CustomerDrawer({ customerId, onClose }: { customerId: string | null; on
                     className="h-9 w-full rounded-lg border border-input bg-background pl-7 pr-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30"
                   />
                 </div>
-                <Button variant="outline" onClick={() => pay(Number(amount || 0))} disabled={Number(amount || 0) <= 0}>
-                  Record
+                <select
+                  value={method}
+                  onChange={(e) => setMethod(e.target.value)}
+                  aria-label="Payment method"
+                  className="h-9 rounded-lg border border-input bg-background px-2 text-sm outline-none focus:border-brand"
+                >
+                  {PAY_METHODS.map((m) => <option key={m}>{m}</option>)}
+                </select>
+                <Button variant="outline" onClick={() => pay(Number(amount || 0))} disabled={busy || !(Number(amount) > 0)}>
+                  {busy && <Loader2 className="size-4 animate-spin" />} Record
                 </Button>
-                <Button onClick={() => pay(customer.creditBalance)}>Pay full</Button>
+                <Button onClick={() => pay(customer.creditBalance)} disabled={busy}>Pay full</Button>
               </div>
+            )}
+            {message && (
+              <p className={cn("mt-2 text-xs", message.error ? "text-destructive" : "text-success")}>{message.text}</p>
             )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Total spent" value={formatCurrency(customer.totalSpent)} />
-            <Stat label="Orders" value={formatNumber(customer.orders)} />
+            <Stat label="Paid towards debt" value={formatCurrency(customer.collected)} />
           </div>
 
           <div className="space-y-2 rounded-lg border border-border p-4 text-sm">
@@ -328,46 +407,59 @@ function CustomerDrawer({ customerId, onClose }: { customerId: string | null; on
             <p className="flex items-center gap-2 text-muted-foreground"><Mail className="size-4" /> {customer.email || "—"}</p>
           </div>
 
-          {paymentList.length > 0 && (
-            <div>
-              <h3 className="mb-2 text-sm font-semibold">Payments received</h3>
-              <div className="overflow-hidden rounded-lg border border-border">
-                <table className="w-full text-sm">
-                  <tbody>
-                    {paymentList.map((p) => (
-                      <tr key={p.id} className="border-b border-border/60 last:border-0">
-                        <td className="px-3 py-2 text-muted-foreground">{p.date}</td>
-                        <td className="px-3 py-2 text-right font-medium tabular-nums text-success">+{formatCurrency(p.amount)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          {detail.isPending ? (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading history…</p>
+          ) : detail.error && !detail.data ? (
+            <p className="text-sm text-destructive">{detail.error.message}</p>
+          ) : (
+            <>
+              <div>
+                <h3 className="mb-2 text-sm font-semibold">Payments received</h3>
+                {payments.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No payments recorded yet.</p>
+                ) : (
+                  <div className="overflow-hidden rounded-lg border border-border">
+                    <table className="w-full text-sm">
+                      <tbody>
+                        {payments.map((p) => (
+                          <tr key={p.id} className="border-b border-border/60 last:border-0">
+                            <td className="px-3 py-2">
+                              <p className="text-muted-foreground">{when(p.date)}</p>
+                              <p className="text-xs text-muted-foreground">{[p.method, `by ${p.recordedBy}`].filter(Boolean).join(" · ")}</p>
+                            </td>
+                            <td className="px-3 py-2 text-right font-medium tabular-nums text-success">+{formatCurrency(p.amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
 
-          <div>
-            <h3 className="mb-2 text-sm font-semibold">Purchase history</h3>
-            {history.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No recorded purchases yet.</p>
-            ) : (
-              <div className="overflow-hidden rounded-lg border border-border">
-                <table className="w-full text-sm">
-                  <tbody>
-                    {history.map((h) => (
-                      <tr key={h.ref} className="border-b border-border/60 last:border-0">
-                        <td className="px-3 py-2">
-                          <p className="font-medium">{h.ref}</p>
-                          <p className="text-xs text-muted-foreground">{h.date} · {h.items} items · {h.method}</p>
-                        </td>
-                        <td className="px-3 py-2 text-right font-medium tabular-nums">{formatCurrency(h.total)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div>
+                <h3 className="mb-2 text-sm font-semibold">Purchase history</h3>
+                {purchases.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No recorded purchases yet.</p>
+                ) : (
+                  <div className="overflow-hidden rounded-lg border border-border">
+                    <table className="w-full text-sm">
+                      <tbody>
+                        {purchases.map((h) => (
+                          <tr key={h.id} className="border-b border-border/60 last:border-0">
+                            <td className="px-3 py-2">
+                              <p className="font-medium">{h.reference}</p>
+                              <p className="text-xs text-muted-foreground">{when(h.date)} · {h.items} items</p>
+                            </td>
+                            <td className="px-3 py-2 text-right font-medium tabular-nums">{formatCurrency(h.total)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </div>
       )}
     </Drawer>

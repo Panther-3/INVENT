@@ -1,13 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Package, PackageCheck, Plus, Search, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Loader2, Package, PackageCheck, Plus, Search, Trash2 } from "lucide-react";
 import { Drawer } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
-import { useSuppliersStore } from "@/store/suppliers-store";
 import { useProductsStore } from "@/store/products-store";
 import { useNotificationsStore } from "@/store/notifications-store";
-import { record } from "@/lib/outbox";
+import { useRefreshAccounts } from "@/hooks/use-accounts";
+import { newId } from "@/lib/outbox";
+import { send } from "@/lib/http";
+import { stockIn } from "@/lib/stock";
+import { PAY_METHODS, type SupplierAccount } from "@/lib/accounts";
 import { formatDay, toInputValue } from "@/lib/date-range";
 import { formatCurrency, formatNumber, cn } from "@/lib/utils";
 import type { Product } from "@/types";
@@ -20,8 +23,6 @@ interface DraftLine {
   quantity: string;
   unitCost: string;
 }
-
-const PAY_METHODS = ["Cash", "Mobile Money", "Bank transfer", "Cheque"];
 
 const inputCls =
   "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30";
@@ -37,19 +38,19 @@ const suggestedQty = (p: Product) => Math.max(1, p.reorderLevel * 2 - p.quantity
 
 /** Build and place a purchase order: pick a supplier, add products, choose whether the goods are already in. */
 export function PurchaseOrderDrawer({
+  suppliers,
   open,
   onClose,
   supplierId: initialSupplierId,
   onPlaced,
 }: {
+  suppliers: SupplierAccount[];
   open: boolean;
   onClose: () => void;
   supplierId?: string | null;
   onPlaced?: (orderId: string) => void;
 }) {
-  const suppliers = useSuppliersStore((s) => s.suppliers);
-  const createOrder = useSuppliersStore((s) => s.createOrder);
-  const recordPayment = useSuppliersStore((s) => s.recordPayment);
+  const refresh = useRefreshAccounts();
   const products = useProductsStore((s) => s.products);
   const notify = useNotificationsStore((s) => s.add);
 
@@ -64,6 +65,10 @@ export function PurchaseOrderDrawer({
   const [paidNow, setPaidNow] = useState("");
   const [payMethod, setPayMethod] = useState(PAY_METHODS[0]);
   const [tried, setTried] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [serverError, setServerError] = useState("");
+  // One id per order being built, so pressing twice (or retrying) saves it once.
+  const orderId = useRef("");
 
   useEffect(() => {
     if (!open) return;
@@ -78,6 +83,8 @@ export function PurchaseOrderDrawer({
     setPaidNow("");
     setPayMethod(PAY_METHODS[0]);
     setTried(false);
+    setServerError("");
+    orderId.current = newId();
   }, [open, initialSupplierId]);
 
   const supplier = suppliers.find((x) => x.id === supplierId) ?? null;
@@ -140,54 +147,53 @@ export function PurchaseOrderDrawer({
   if (!(paid >= 0)) errors.push("Paid now must be a number.");
   else if (paid > total) errors.push("Paid now is more than the order total.");
 
-  function place() {
+  async function place() {
     if (errors.length > 0 || !supplier) {
       setTried(true);
       return;
     }
-    const order = createOrder(supplier.id, {
-      lines: lines.map((l) => ({
-        productId: l.productId,
-        name: l.name,
-        quantity: num(l.quantity),
-        unitCost: num(l.unitCost),
-      })),
-      date,
-      expectedDate: received ? undefined : expectedDate || undefined,
-      reference,
-      notes,
-      received,
-    });
-    if (!order) {
-      setTried(true);
-      return;
-    }
-
+    if (saving) return;
+    const orderLines = lines.map((l) => ({
+      productId: l.productId,
+      name: l.name,
+      quantity: num(l.quantity),
+      unitCost: num(l.unitCost),
+    }));
     const amount = round2(paid);
-    if (amount > 0) {
-      recordPayment(supplier.id, order.id, amount);
-      // Money out, saved to the database for Finance.
-      record("/api/payments", {
-        type: "SUPPLIER",
-        partyName: supplier.name,
-        reference: order.id,
-        method: payMethod,
-        amount,
+    setSaving(true);
+    setServerError("");
+    try {
+      const order = await send<{ id: string; number: string; total: number }>("POST", "/api/purchase-orders", {
+        id: orderId.current,
+        supplierId: supplier.id,
+        date,
+        expectedDate: received ? undefined : expectedDate || undefined,
+        reference: reference.trim() || undefined,
+        notes: notes.trim() || undefined,
+        received,
+        lines: orderLines,
+        ...(amount > 0 ? { paidNow: { amount, method: payMethod } } : {}),
       });
+      // Stock is still kept on this device: add the goods here once the order is saved.
+      if (received) stockIn(orderLines);
+      await refresh();
+
+      const parts = [order.number, supplier.name, formatCurrency(order.total ?? total)];
+      if (amount > 0) parts.push(`paid ${formatCurrency(amount)}`);
+      if (!received && expectedDate) parts.push(`due ${formatDay(expectedDate)}`);
+      notify({
+        kind: "order",
+        title: received ? "Stock received from supplier" : "Purchase order placed",
+        body: parts.join(" · "),
+        href: "/suppliers",
+      });
+      onPlaced?.(order.id);
+      onClose();
+    } catch (e) {
+      setServerError((e as Error).message);
+    } finally {
+      setSaving(false);
     }
-
-    const parts = [order.id, supplier.name, formatCurrency(order.total)];
-    if (amount > 0) parts.push(`paid ${formatCurrency(amount)}`);
-    if (!received && order.expectedDate) parts.push(`due ${formatDay(order.expectedDate)}`);
-    notify({
-      kind: "order",
-      title: received ? "Stock received from supplier" : "Purchase order placed",
-      body: parts.join(" · "),
-      href: "/suppliers",
-    });
-
-    onPlaced?.(order.id);
-    onClose();
   }
 
   const show = tried && errors.length > 0;
@@ -201,6 +207,9 @@ export function PurchaseOrderDrawer({
       subtitle={supplier ? supplier.name : "Choose a supplier and add the products you're buying"}
       footer={
         <div className="space-y-3">
+          {serverError && (
+            <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">{serverError}</p>
+          )}
           {show && (
             <ul className="space-y-0.5 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
               {errors.map((e) => (
@@ -228,8 +237,8 @@ export function PurchaseOrderDrawer({
             <Button variant="outline" className="flex-1" onClick={onClose}>
               Cancel
             </Button>
-            <Button className="flex-[2]" onClick={place}>
-              {received ? <PackageCheck className="size-4" /> : <Plus className="size-4" />}
+            <Button className="flex-[2]" onClick={place} disabled={saving}>
+              {saving ? <Loader2 className="size-4 animate-spin" /> : received ? <PackageCheck className="size-4" /> : <Plus className="size-4" />}
               {received ? "Place order & add to stock" : "Place order"}
             </Button>
           </div>

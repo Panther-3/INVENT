@@ -7,12 +7,21 @@ import { navItems } from "./nav-config";
 import { can } from "@/lib/permissions";
 import { useAuthStore } from "@/store/auth-store";
 import { useUIStore } from "@/store/ui-store";
+import { useBusinessStore } from "@/store/business-store";
+import { APP_NAME } from "@/lib/brand";
 import { cn } from "@/lib/utils";
 
 export function Sidebar() {
   const pathname = usePathname();
   const role = useAuthStore((s) => s.user?.role);
-  const businessName = useAuthStore((s) => s.user?.businessName);
+  const sessionBusinessName = useAuthStore((s) => s.user?.businessName);
+  const savedName = useBusinessStore((s) => s.name);
+  const logo = useBusinessStore((s) => s.logo);
+  const profileLoaded = useBusinessStore((s) => s.loaded);
+  const businessName = savedName || sessionBusinessName;
+  // Only show the business name under the app name when it adds something (e.g. a branch name).
+  const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const showBusiness = !!businessName && !plain(APP_NAME).startsWith(plain(businessName));
   const {
     sidebarOpen,
     setSidebar,
@@ -47,14 +56,28 @@ export function Sidebar() {
             collapsed && "lg:justify-center lg:px-0"
           )}
         >
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand text-brand-foreground">
-            <Boxes className="size-5" />
+          {/* The logo saved in Settings; the default mark when there isn't one. */}
+          <div
+            className={cn(
+              "flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg",
+              logo ? "bg-white p-0.5" : profileLoaded ? "bg-brand text-brand-foreground" : "bg-sidebar-accent"
+            )}
+            title={businessName ?? undefined}
+          >
+            {logo ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={logo} alt={businessName ? `${businessName} logo` : "Logo"} className="size-full object-contain" />
+            ) : profileLoaded ? (
+              <Boxes className="size-5" />
+            ) : null}
           </div>
           <div className={cn("min-w-0 flex-1", collapsed && "lg:hidden")}>
-            <p className="truncate text-sm font-semibold leading-tight">BusinessFlow</p>
-            <p className="truncate text-xs text-sidebar-muted" title={businessName ?? "ERP"}>
-              {businessName ?? "ERP"}
-            </p>
+            <p className="truncate text-sm font-semibold leading-tight" title={APP_NAME}>{APP_NAME}</p>
+            {showBusiness && (
+              <p className="truncate text-xs text-sidebar-muted" title={businessName}>
+                {businessName}
+              </p>
+            )}
           </div>
           <button
             onClick={() => setSidebar(false)}
@@ -109,7 +132,7 @@ export function Sidebar() {
             <span className={cn(collapsed && "lg:hidden")}>Collapse</span>
           </button>
           <p className={cn("px-1 pt-2 text-xs text-sidebar-muted", collapsed && "lg:hidden")}>
-            v0.1.0 · Starter
+            v0.1.0
           </p>
         </div>
       </aside>

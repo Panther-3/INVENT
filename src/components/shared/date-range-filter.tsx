@@ -1,7 +1,8 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { CalendarDays } from "lucide-react";
-import { DEFAULT_FILTER, PRESETS, type DateFilter } from "@/lib/date-range";
+import { DEFAULT_FILTER, PRESETS, isUsableDay, type DateFilter } from "@/lib/date-range";
 import { cn } from "@/lib/utils";
 
 const inputClass = "rounded-md border border-input bg-background px-2 py-1 text-sm text-foreground";
@@ -9,6 +10,11 @@ const inputClass = "rounded-md border border-input bg-background px-2 py-1 text-
 /** Preset periods plus a From/To picker. Choosing only one date shows that single day. */
 export function DateRangeFilter({ value, onChange }: { value: DateFilter; onChange: (v: DateFilter) => void }) {
   const { preset, from, to } = value;
+  // What is in the boxes, which may be half-typed. Only complete dates are applied.
+  const [draftFrom, setDraftFrom] = useState(from);
+  const [draftTo, setDraftTo] = useState(to);
+  useEffect(() => setDraftFrom(from), [from]);
+  useEffect(() => setDraftTo(to), [to]);
   const custom = (f: string, t: string) =>
     onChange(f || t ? { preset: "custom", from: f || t, to: t || f } : DEFAULT_FILTER);
 
@@ -38,9 +44,13 @@ export function DateRangeFilter({ value, onChange }: { value: DateFilter; onChan
           From
           <input
             type="date"
-            value={from}
+            value={draftFrom}
+            min="2000-01-01"
+            max="2099-12-31"
             onChange={(e) => {
               const f = e.target.value;
+              setDraftFrom(f);
+              if (f && !isUsableDay(f)) return; // still typing
               // A new start on or after the current end means "just this day".
               custom(f, preset === "custom" && from !== to && to > f ? to : f);
             }}
@@ -51,9 +61,15 @@ export function DateRangeFilter({ value, onChange }: { value: DateFilter; onChan
           To
           <input
             type="date"
-            value={to}
-            min={from || undefined}
-            onChange={(e) => custom(from, e.target.value)}
+            value={draftTo}
+            min={from || "2000-01-01"}
+            max="2099-12-31"
+            onChange={(e) => {
+              const t = e.target.value;
+              setDraftTo(t);
+              if (t && !isUsableDay(t)) return; // still typing
+              custom(from, t);
+            }}
             className={inputClass}
           />
         </label>

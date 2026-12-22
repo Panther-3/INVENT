@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { dbFail, errorCode, fail, recordedAt, requireAny, round2 } from "@/lib/api";
+import { dbFail, errorCode, fail, readRange, recordedAt, requireAny, round2 } from "@/lib/api";
 
 const METHOD_TO_DB = { Cash: "CASH", "Mobile Money": "MOBILE_MONEY", Card: "CARD" } as const;
 const METHOD_LABEL = { CASH: "Cash", MOBILE_MONEY: "Mobile Money", CARD: "Card", SPLIT: "Split" } as const;
@@ -89,18 +89,15 @@ export async function POST(req: Request) {
 export async function GET(req: Request) {
   const auth = await requireAny("reports:view", "finance:view");
   if (auth instanceof NextResponse) return auth;
-  const q = new URL(req.url).searchParams;
-  const range = z
-    .object({ from: z.string().datetime(), to: z.string().datetime() })
-    .safeParse({ from: q.get("from"), to: q.get("to") });
-  if (!range.success) return fail(400, "Invalid date range");
+  const range = readRange(req);
+  if (range instanceof NextResponse) return range;
 
   try {
     const sales = await prisma.sale.findMany({
       where: {
         businessId: auth.businessId,
         status: "COMPLETED",
-        createdAt: { gte: new Date(range.data.from), lte: new Date(range.data.to) },
+        createdAt: { gte: range.from, lte: range.to },
       },
       orderBy: { createdAt: "desc" },
       include: { items: true, payments: { take: 1 } },

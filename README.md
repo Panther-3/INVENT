@@ -1,6 +1,6 @@
-# BusinessFlow ERP — Starter
+# Canada's Ventures ERP
 
-An offline-first ERP starter for small and medium businesses, built with Next.js 15 (App Router), TypeScript, Tailwind, Prisma, and Dexie.
+The ERP for Canada's Ventures (Ketan BU Junction): inventory, point of sale, customers, suppliers, documents and finance. Built with Next.js 15 (App Router), TypeScript, Tailwind, Prisma, and Dexie.
 
 This is a **runnable foundation**, not a finished product. The shell, navigation, auth flow, dashboard, inventory table, and POS all work out of the box on **sample data** so you can see and feel the app before connecting a database. From here you build each module against the real backend.
 

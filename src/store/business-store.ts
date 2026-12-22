@@ -6,7 +6,8 @@ interface BusinessState {
   name: string;
   currency: string;
   logo: string | null;
-  set: (patch: Partial<Pick<BusinessState, "name" | "currency" | "logo">>) => void;
+  loaded: boolean; // true once the profile has been read (or couldn't be)
+  set: (patch: Partial<Pick<BusinessState, "name" | "currency" | "logo" | "loaded">>) => void;
 }
 
 // Not persisted — rehydrated from /api/business on each app load so it always
@@ -15,6 +16,7 @@ export const useBusinessStore = create<BusinessState>((set) => ({
   name: "",
   currency: "GHS",
   logo: null,
+  loaded: false,
   set: (patch) => set(patch),
 }));
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { COMPANY_NAME } from "@/lib/brand";
 import { Minus, Plus, Trash2, ShoppingCart } from "lucide-react";
 import { Drawer } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
@@ -86,7 +87,7 @@ export function CartDrawer() {
     setReceipt({
       number,
       dateTime: new Date().toLocaleString(),
-      business: user?.businessName ?? "BusinessFlow",
+      business: user?.businessName ?? COMPANY_NAME,
       cashier: user?.name ?? "Cashier",
       method,
       lines: lines.map((l) => ({ name: l.name, brand: l.brand, quantity: l.quantity, unitPrice: l.unitPrice })),

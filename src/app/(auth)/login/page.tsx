@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Boxes, Loader2, Lock, Mail } from "lucide-react";
+import { APP_NAME, COMPANY_NAME } from "@/lib/brand";
 import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/store/auth-store";
 
@@ -71,7 +72,7 @@ export default function LoginPage() {
           <div className="flex size-9 items-center justify-center rounded-lg bg-brand text-brand-foreground">
             <Boxes className="size-5" />
           </div>
-          <span className="text-lg font-semibold">Canada&apos;s Ventures</span>
+          <span className="text-lg font-semibold">{APP_NAME}</span>
         </div>
         <div className="max-w-md">
           <h1 className="text-3xl font-semibold leading-tight tracking-tight">
@@ -81,7 +82,7 @@ export default function LoginPage() {
             Inventory, point of sale, and finances that keep working offline and sync the moment you reconnect.
           </p>
         </div>
-        <p className="text-xs text-sidebar-muted">© {new Date().getFullYear()} Canada&apos;s Ventures</p>
+        <p className="text-xs text-sidebar-muted">© {new Date().getFullYear()} {COMPANY_NAME}</p>
       </div>
 
       <div className="flex items-center justify-center p-6">
@@ -90,7 +91,7 @@ export default function LoginPage() {
             <div className="mb-3 flex size-10 items-center justify-center rounded-lg bg-brand text-brand-foreground">
               <Boxes className="size-5" />
             </div>
-            <h2 className="text-xl font-semibold">Canada&apos;s Ventures</h2>
+            <h2 className="text-xl font-semibold">{APP_NAME}</h2>
           </div>
 
           <h2 className="text-2xl font-semibold tracking-tight">Sign in</h2>
