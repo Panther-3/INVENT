@@ -4,12 +4,14 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { DEFAULT_FILTER, resolveRange } from "@/lib/date-range";
 import { can } from "@/lib/permissions";
 import { allSaved, deleteSaved, setSaved } from "@/lib/offline/saved";
+import { useSyncStatus } from "@/lib/offline/sync";
 import { useAuthStore } from "@/store/auth-store";
-import { customersQuery, suppliersQuery } from "@/hooks/use-accounts";
+import { customerPaymentsQuery, customersQuery, suppliersQuery } from "@/hooks/use-accounts";
 import { dashboardQuery } from "@/hooks/use-dashboard";
 import { documentsQuery } from "@/hooks/use-documents";
 import { financeQuery, salesQuery } from "@/hooks/use-finance";
 import { mySalesQuery } from "@/hooks/use-my-sales";
+import { returnsQuery } from "@/hooks/use-returns";
 import { isSalesperson } from "@/lib/roles";
 import type { SessionUser } from "@/types";
 
@@ -51,6 +53,7 @@ export async function downloadForOffline(client: QueryClient, user: SessionUser)
   const range = (preset: "today" | "week" | "month") => resolveRange({ ...DEFAULT_FILTER, preset });
   const jobs: (() => Promise<void>)[] = [];
   if (isSalesperson(user.role)) jobs.push(() => client.prefetchQuery({ ...mySalesQuery(user.id), staleTime: 0 }));
+  if (can(user.role, "returns:use")) jobs.push(() => client.prefetchQuery({ ...returnsQuery(user.id, range("month")), staleTime }));
   if (can(user.role, "finance:view")) {
     jobs.push(() => client.prefetchQuery({ ...dashboardQuery(user.id), staleTime }));
     for (const p of ["month", "today", "week"] as const) {
@@ -58,11 +61,14 @@ export async function downloadForOffline(client: QueryClient, user: SessionUser)
       jobs.push(() => client.prefetchQuery({ ...salesQuery(user.id, range(p)), staleTime }));
     }
   }
-  if (can(user.role, "customers:view")) jobs.push(() => client.prefetchQuery({ ...customersQuery(user.id), staleTime }));
+  if (can(user.role, "customers:view")) {
+    jobs.push(() => client.prefetchQuery({ ...customersQuery(user.id), staleTime }));
+    jobs.push(() => client.prefetchQuery({ ...customerPaymentsQuery(user.id), staleTime }));
+  }
   if (can(user.role, "suppliers:view")) jobs.push(() => client.prefetchQuery({ ...suppliersQuery(user.id), staleTime }));
   if (can(user.role, "documents:view")) jobs.push(() => client.prefetchQuery({ ...documentsQuery(user.id), staleTime }));
   for (const job of jobs) {
-    if (!navigator.onLine) return;
+    if (!useSyncStatus.getState().reachable) return;
     await job(); // one at a time: the till comes first
   }
 }

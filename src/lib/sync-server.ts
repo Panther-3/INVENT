@@ -264,6 +264,7 @@ async function applyExpense({ tx, auth, opId, at }: Ctx, e: z.infer<typeof expen
 
 const paymentSchema = z.object({
   type: z.enum(["CUSTOMER", "SUPPLIER"]),
+  customerId: z.string().max(64).optional(),
   partyName: z.string().min(1).max(200),
   reference: z.string().max(60).optional(),
   method: z.string().max(40).optional(),
@@ -274,11 +275,36 @@ const paymentSchema = z.object({
  * Payments queued by an older version of the app, which knew accounts by name
  * only. (Payments made now go straight to the account and need a connection.)
  */
+/**
+ * Money already handed over, like a sale, so it is never turned away. If the
+ * customer turns out to owe less by then (someone else took a payment during the
+ * same outage), the full amount is recorded and everyone is told about the extra.
+ */
 async function applyPayment({ tx, auth, opId, at }: Ctx, p: z.infer<typeof paymentSchema>): Promise<Outcome> {
   if (await tx.accountPayment.findUnique({ where: { id: opId }, select: { id: true } })) return {};
   const links: { customerId?: string; supplierId?: string; purchaseOrderId?: string } = {};
   const byName = { businessId: auth.businessId, name: { equals: p.partyName.trim(), mode: "insensitive" as const } };
-  if (p.type === "CUSTOMER") {
+  if (p.type === "CUSTOMER" && p.customerId) {
+    // Locked, so two payments arriving together each see the other.
+    const [row] = await tx.$queryRaw<{ id: string; owed: number }[]>`
+      SELECT "id", "openingBalance"::float8 AS owed FROM "Customer"
+      WHERE "id" = ${p.customerId} AND "businessId" = ${auth.businessId} FOR UPDATE`;
+    if (!row) throw new Refused("That customer no longer exists.");
+    links.customerId = row.id;
+    const paid = await tx.accountPayment.aggregate({ where: { customerId: row.id, type: "CUSTOMER" }, _sum: { amount: true } });
+    const extra = round2(p.amount - Math.max(0, row.owed - Number(paid._sum.amount ?? 0)));
+    if (extra > 0) {
+      await tx.notification.create({
+        data: {
+          businessId: auth.businessId,
+          type: "payment",
+          title: `${p.partyName} has paid too much`.slice(0, 200),
+          body: `${extra.toFixed(2)} more than they owed, on a payment ${auth.name} took offline. Give it back or agree what to do with it.`,
+          href: "/customers",
+        },
+      });
+    }
+  } else if (p.type === "CUSTOMER") {
     const matches = await tx.customer.findMany({ where: byName, select: { id: true }, take: 2 });
     if (matches.length === 1) links.customerId = matches[0].id;
   } else {

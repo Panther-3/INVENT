@@ -19,6 +19,7 @@ export interface CustomerPayment {
   amount: number;
   method: string | null;
   recordedBy: string;
+  waiting?: boolean; // still on this device only
 }
 
 export interface CustomerPurchase {

@@ -24,6 +24,7 @@ const NOTICES = "bf-sync-notices";
 
 interface SyncStatus {
   reachable: boolean; // did the server and its database answer last time?
+  contactAt: number; // when the server last answered, 0 if it hasn't yet
   syncing: boolean;
   notices: EditConflict[]; // edits that lost to someone else's, to show the user
   set: (p: Partial<Omit<SyncStatus, "set">>) => void;
@@ -37,6 +38,7 @@ const readNotices = (): EditConflict[] => {
 };
 export const useSyncStatus = create<SyncStatus>()((set) => ({
   reachable: true,
+  contactAt: 0,
   syncing: false,
   notices: readNotices(),
   set: (p) => set(p),
@@ -63,9 +65,8 @@ export type RecordResult =
   | { status: "waiting" } // safe on this device, will be sent later
   | { status: "rejected"; error: string };
 
-export function enqueue(type: OpType, payload: Record<string, unknown>): string {
+export function enqueue(type: OpType, payload: Record<string, unknown>, id = newId()): string {
   const user = useAuthStore.getState().user;
-  const id = newId();
   saveItem({ id, type, payload, createdAt: new Date().toISOString(), userId: user?.id ?? "", userName: user?.name });
   return id;
 }
@@ -217,6 +218,7 @@ export async function refreshProducts(): Promise<void> {
       if (startedAt !== generation) continue;
       useProductsStore.getState().setBase(data.businessId, data.products);
       localStorage.setItem(LAST_CONTACT, String(Date.now()));
+      status.set({ contactAt: Date.now() });
       return;
     } catch {
       status.set({ reachable: false });

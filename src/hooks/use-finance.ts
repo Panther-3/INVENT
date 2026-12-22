@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useOnline } from "@/hooks/use-online";
+import { useConnected } from "@/hooks/use-connected";
 import { useAuthStore } from "@/store/auth-store";
 import type { DateRange } from "@/lib/date-range";
 import type { FinanceData } from "@/lib/finance";
@@ -34,13 +34,13 @@ export const financeQuery = (userId: string | undefined, range: DateRange) => ra
 export const salesQuery = (userId: string | undefined, range: DateRange) => rangeQuery<{ sales: DbSale[] }>("sales", userId, range);
 
 /** While a new period loads, the last one stays on screen, dimmed. Offline nothing will load, so it must not. */
-function useLive() {
-  const online = useOnline();
+export function useLive() {
+  const connected = useConnected();
   return {
     staleTime: 0,
     refetchInterval: 30_000, // pick up sales made on other devices
     refetchOnWindowFocus: true,
-    placeholderData: online ? keepPreviousData : undefined,
+    placeholderData: connected ? keepPreviousData : undefined,
   } as const;
 }
 

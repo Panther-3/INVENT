@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CloudOff, X } from "lucide-react";
 import { useConnected } from "@/hooks/use-connected";
@@ -54,7 +54,7 @@ export function OutboxSync() {
       }
     };
     const saved = () => {
-      for (const key of ["finance", "sales", "customers", "suppliers"]) void client.invalidateQueries({ queryKey: [key] });
+      for (const key of ["finance", "sales", "customers", "customer", "suppliers"]) void client.invalidateQueries({ queryKey: [key] });
     };
     const now = () => void cycle();
     read();
@@ -62,12 +62,14 @@ export function OutboxSync() {
     const off = onQueueChange(read);
     const timer = setInterval(now, REFRESH);
     window.addEventListener("online", now);
+    window.addEventListener("offline", now); // find out at once whether the server still answers
     window.addEventListener("focus", now);
     window.addEventListener(RECORDS_SAVED, saved);
     return () => {
       off();
       clearInterval(timer);
       window.removeEventListener("online", now);
+      window.removeEventListener("offline", now);
       window.removeEventListener("focus", now);
       window.removeEventListener(RECORDS_SAVED, saved);
     };
@@ -76,10 +78,17 @@ export function OutboxSync() {
   useEffect(() => {
     if (reachable || !userId) return;
     const timer = setInterval(() => {
-      if (navigator.onLine && !useSyncStatus.getState().syncing) void cycle();
+      if (!useSyncStatus.getState().syncing) void cycle();
     }, RETRY);
     return () => clearInterval(timer);
   }, [reachable, userId, cycle]);
+
+  // The server is back: refresh whatever is on screen now, not at its next turn.
+  const wasReachable = useRef(true);
+  useEffect(() => {
+    if (reachable && !wasReachable.current) void client.invalidateQueries();
+    wasReachable.current = reachable;
+  }, [reachable, client]);
 
   const refused = items.filter((i) => i.rejected);
   // During an outage everything waits, and the bar at the top says so.

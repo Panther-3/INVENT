@@ -13,6 +13,7 @@ import {
   Mail,
   X,
   Loader2,
+  CloudOff,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -24,7 +25,9 @@ import { useCustomer, useCustomers, useRefreshAccounts } from "@/hooks/use-accou
 import { useNotificationsStore } from "@/store/notifications-store";
 import { useAuthStore } from "@/store/auth-store";
 import { can } from "@/lib/permissions";
-import { send } from "@/lib/http";
+import { useConnected } from "@/hooks/use-connected";
+import { send, ServerUnreachable } from "@/lib/http";
+import { enqueue, flushQueue, queueChanged } from "@/lib/offline/sync";
 import { newId } from "@/lib/outbox";
 import { PAY_METHODS, type CustomerAccount } from "@/lib/accounts";
 import { formatCurrency, formatNumber, cn, downloadCSV } from "@/lib/utils";
@@ -291,9 +294,9 @@ function CustomerDrawer({
   const refresh = useRefreshAccounts();
   const notify = useNotificationsStore((s) => s.add);
   // The freshest figures we have: the detail once loaded, else the list row.
-  const customer = detail.data?.customer.id === customerId ? detail.data.customer : fallback;
-  const payments = detail.data?.customer.id === customerId ? detail.data.payments : [];
-  const purchases = detail.data?.customer.id === customerId ? detail.data.purchases : [];
+  const customer = detail.customer ?? fallback;
+  const { payments, purchases } = detail;
+  const connected = useConnected();
   const tier = customer ? tierOf(customer.totalSpent) : null;
 
   const [amount, setAmount] = useState("");
@@ -311,15 +314,17 @@ function CustomerDrawer({
 
   async function pay(value: number) {
     if (!customer || !(value > 0) || busy) return;
-    pendingId.current ??= newId();
+    const id = (pendingId.current ??= newId());
     setBusy(true);
     setMessage(null);
     try {
-      const res = await send<{ applied: number }>("POST", `/api/customers/${encodeURIComponent(customer.id)}/payments`, {
-        id: pendingId.current,
-        amount: value,
-        method,
-      });
+      if (!connected) return keep(id, value);
+      const res = await send<{ applied: number }>(
+        "POST",
+        `/api/customers/${encodeURIComponent(customer.id)}/payments`,
+        { id, amount: value, method },
+        10_000
+      );
       pendingId.current = null;
       setAmount("");
       setMessage({
@@ -330,13 +335,35 @@ function CustomerDrawer({
       });
       notify({ kind: "payment", title: "Payment received", body: `${customer.name} paid ${formatCurrency(res.applied)}`, href: "/customers" });
     } catch (e) {
+      // No answer, so it may or may not have been recorded. Sent again with the
+      // same id, it is stored once either way.
+      if (e instanceof ServerUnreachable) return keep(id, value);
       // Refused by the server (e.g. someone else already took it): start a fresh attempt next time.
-      if (!(e as Error).message.startsWith("Can't reach")) pendingId.current = null;
+      pendingId.current = null;
       setMessage({ text: (e as Error).message, error: true });
     } finally {
-      await refresh();
+      void refresh();
       setBusy(false);
     }
+  }
+
+  /** The money has been handed over: save the payment on this device and send it later. */
+  function keep(id: string, value: number) {
+    if (!customer) return;
+    // Nobody can be charged more than what this device knows they owe.
+    const taken = Math.min(value, customer.creditBalance);
+    try {
+      enqueue("payment", { type: "CUSTOMER", customerId: customer.id, partyName: customer.name, method, amount: taken }, id);
+    } catch {
+      setMessage({ text: "This payment couldn't be saved: the browser's storage is full or blocked. Don't take the money yet.", error: true });
+      return;
+    }
+    pendingId.current = null;
+    queueChanged();
+    void flushQueue();
+    setAmount("");
+    setMessage({ text: `Recorded ${formatCurrency(taken)}. It's saved on this device and sent when the connection returns.` });
+    notify({ kind: "payment", title: "Payment received", body: `${customer.name} paid ${formatCurrency(taken)}`, href: "/customers" });
   }
 
   return (
@@ -354,6 +381,13 @@ function CustomerDrawer({
               {customer.creditBalance > 0 ? `Owes ${formatCurrency(customer.creditBalance)}` : "Settled"}
             </Badge>
           </div>
+
+          {!connected && (
+            <p role="status" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+              <CloudOff className="mt-0.5 size-4 shrink-0 text-warning" />
+              Working offline. You can still take payments: they are saved on this device and sent when the connection returns.
+            </p>
+          )}
 
           {/* Take payment */}
           <div className="rounded-lg border border-border p-4">
@@ -407,17 +441,12 @@ function CustomerDrawer({
             <p className="flex items-center gap-2 text-muted-foreground"><Mail className="size-4" /> {customer.email || "—"}</p>
           </div>
 
-          {detail.isPending && detail.isPaused ? (
-            <p className="text-sm text-muted-foreground">This customer&apos;s history isn&apos;t saved on this device. It loads when the connection returns.</p>
-          ) : detail.isPending ? (
-            <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading history…</p>
-          ) : detail.error && !detail.data ? (
-            <p className="text-sm text-destructive">{detail.error.message}</p>
-          ) : (
-            <>
+          <>
               <div>
                 <h3 className="mb-2 text-sm font-semibold">Payments received</h3>
-                {payments.length === 0 ? (
+                {!payments ? (
+                  <History connected={connected} error={detail.error} />
+                ) : payments.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No payments recorded yet.</p>
                 ) : (
                   <div className="overflow-hidden rounded-lg border border-border">
@@ -428,6 +457,7 @@ function CustomerDrawer({
                             <td className="px-3 py-2">
                               <p className="text-muted-foreground">{when(p.date)}</p>
                               <p className="text-xs text-muted-foreground">{[p.method, `by ${p.recordedBy}`].filter(Boolean).join(" · ")}</p>
+                              {p.waiting && <Badge variant="warning" className="mt-1">Waiting to send</Badge>}
                             </td>
                             <td className="px-3 py-2 text-right font-medium tabular-nums text-success">+{formatCurrency(p.amount)}</td>
                           </tr>
@@ -440,7 +470,9 @@ function CustomerDrawer({
 
               <div>
                 <h3 className="mb-2 text-sm font-semibold">Purchase history</h3>
-                {purchases.length === 0 ? (
+                {!purchases ? (
+                  <History connected={connected} error={detail.error} />
+                ) : purchases.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No recorded purchases yet.</p>
                 ) : (
                   <div className="overflow-hidden rounded-lg border border-border">
@@ -460,12 +492,18 @@ function CustomerDrawer({
                   </div>
                 )}
               </div>
-            </>
-          )}
+          </>
         </div>
       )}
     </Drawer>
   );
+}
+
+/** In place of a list that hasn't arrived. */
+function History({ connected, error }: { connected: boolean; error: Error | null }) {
+  if (!connected) return <p className="text-sm text-muted-foreground">Not saved on this device. It loads when the connection returns.</p>;
+  if (error) return <p className="text-sm text-destructive">{error.message}</p>;
+  return <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading history…</p>;
 }
 
 function Stat({ label, value }: { label: string; value: string }) {

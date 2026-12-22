@@ -1,11 +1,11 @@
 "use client";
 
-import { useOnline } from "@/hooks/use-online";
 import { useSyncStatus } from "@/lib/offline/sync";
 
-/** Is there a connection, and is the server behind it answering? */
+/**
+ * Does the shop's server answer? That is what matters, not whether there is
+ * internet: with the server on this computer, everything works with Wi-Fi off.
+ */
 export function useConnected(): boolean {
-  const online = useOnline();
-  const reachable = useSyncStatus((s) => s.reachable);
-  return online && reachable;
+  return useSyncStatus((s) => s.reachable);
 }

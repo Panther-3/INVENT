@@ -8,7 +8,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
     () =>
       new QueryClient({
         defaultOptions: {
+          // Ask the server even when the browser reports no internet: it may be on
+          // this computer or the shop's own network, where it still answers.
+          mutations: { networkMode: "always" },
           queries: {
+            networkMode: "always",
             staleTime: 60_000,
             refetchOnWindowFocus: false,
             retry: 1,

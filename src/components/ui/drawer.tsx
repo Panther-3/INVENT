@@ -27,7 +27,7 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, size 
       <div
         onClick={onClose}
         className={cn(
-          "fixed inset-0 z-40 bg-black/40 transition-opacity",
+          "fixed inset-0 z-40 !m-0 bg-black/40 transition-opacity",
           open ? "opacity-100" : "pointer-events-none opacity-0"
         )}
         aria-hidden
@@ -36,7 +36,7 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, size 
         role="dialog"
         aria-modal="true"
         className={cn(
-          "fixed inset-y-0 right-0 z-50 flex w-full flex-col bg-card shadow-xl transition-transform duration-200",
+          "fixed inset-y-0 right-0 z-50 !m-0 flex w-full flex-col bg-card shadow-xl transition-transform duration-200",
           size === "lg" ? "max-w-2xl" : "max-w-md",
           open ? "translate-x-0" : "translate-x-full"
         )}

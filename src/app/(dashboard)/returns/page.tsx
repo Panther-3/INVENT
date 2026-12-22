@@ -2,7 +2,7 @@
 
 import { Fragment, useMemo, useState } from "react";
 import {
-  Undo2, Plus, X, Search, Trash2, Package, PackageCheck, Download, ChevronRight,
+  AlertTriangle, Undo2, Plus, X, Search, Trash2, Package, PackageCheck, Download, ChevronRight,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -11,17 +11,20 @@ import { Input } from "@/components/ui/input";
 import { Drawer } from "@/components/ui/drawer";
 import { useProductsStore } from "@/store/products-store";
 import { useNotificationsStore } from "@/store/notifications-store";
-import { record as saveRecord } from "@/lib/outbox";
-import { useAuthStore } from "@/store/auth-store";
+import { enqueue, flushQueue, queueChanged } from "@/lib/offline/sync";
+import { DateRangeFilter } from "@/components/shared/date-range-filter";
+import { QueryState } from "@/components/shared/query-state";
+import { useReturns, useReturnsFor } from "@/hooks/use-returns";
+import { DEFAULT_FILTER, resolveRange, toInputValue } from "@/lib/date-range";
 import {
-  useReturnsStore,
   RETURN_REASONS,
   REFUND_METHODS,
-  type ReturnLine,
-  type ReturnReason,
+  returnNumber,
   type RefundMethod,
-} from "@/store/returns-store";
-import { formatCurrency, formatNumber, downloadCSV, cn } from "@/lib/utils";
+  type ReturnReason,
+  type ReturnRecord,
+} from "@/lib/returns";
+import { formatCurrency, formatNumber, formatPastTime, downloadCSV, cn } from "@/lib/utils";
 
 const selectClass =
   "h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:border-brand";
@@ -29,7 +32,10 @@ const selectClass =
 const defaultRestock = (reason: ReturnReason) => reason === "Disliked" || reason === "Wrong item";
 
 export default function ReturnsPage() {
-  const returns = useReturnsStore((s) => s.returns);
+  const [filter, setFilter] = useState(DEFAULT_FILTER);
+  const range = useMemo(() => resolveRange(filter), [filter]);
+  const { returns: loaded, error, refetch, isPlaceholderData } = useReturns(range);
+  const returns = useMemo(() => loaded ?? [], [loaded]);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
 
@@ -42,12 +48,12 @@ export default function ReturnsPage() {
 
   function exportCsv() {
     downloadCSV(
-      "returns",
-      ["Date", "Return", "Reference", "Item", "Qty", "Unit price", "Refund", "Reason", "Restocked", "Method"],
+      `returns-${toInputValue(range.start)}-to-${toInputValue(range.end)}`,
+      ["Date", "Return", "Receipt", "Customer", "Recorded by", "Item", "Qty", "Unit price", "Refund", "Reason", "Restocked", "Method"],
       returns.flatMap((r) => {
-        const d = new Date(r.dateTime);
+        const d = new Date(r.at);
         return r.lines.map((l) => [
-          d.toLocaleString(), r.id, r.reference ?? "", l.name, l.quantity, l.unitPrice,
+          d.toLocaleString("en-GB"), returnNumber(r.id), r.reference ?? "", r.customer ?? "", r.recordedBy, l.name, l.quantity, l.unitPrice,
           l.unitPrice * l.quantity, l.reason, l.restock ? "Yes" : "No", r.method,
         ]);
       })
@@ -61,7 +67,7 @@ export default function ReturnsPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Returns &amp; refunds</h1>
-          <p className="text-sm text-muted-foreground">Record returned goods, refund the customer, and restock items that can be resold.</p>
+          <p className="text-sm text-muted-foreground">Every return in the shop, whichever till it was made on.</p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" size="sm" onClick={exportCsv} disabled={returns.length === 0}>
@@ -73,6 +79,15 @@ export default function ReturnsPage() {
         </div>
       </div>
 
+      <DateRangeFilter value={filter} onChange={setFilter} />
+      <p className="text-sm text-muted-foreground">
+        Showing <span className="font-medium text-foreground">{range.label}</span>
+      </p>
+
+      {!loaded ? (
+        <QueryState error={error} onRetry={() => void refetch()} />
+      ) : (
+      <div className={cn("space-y-6 transition-opacity", isPlaceholderData && "opacity-50")}>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Kpi label="Total refunds" value={formatCurrency(totals.refund)} tone="destructive" />
         <Kpi label="Returns" value={formatNumber(totals.count)} />
@@ -82,12 +97,13 @@ export default function ReturnsPage() {
 
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full whitespace-nowrap text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
                 <th className="px-5 py-3 font-medium">Date &amp; time</th>
                 <th className="px-5 py-3 font-medium">Return</th>
-                <th className="px-5 py-3 font-medium">Reference</th>
+                <th className="px-5 py-3 font-medium">Receipt</th>
+                <th className="px-5 py-3 font-medium">Recorded by</th>
                 <th className="px-5 py-3 text-right font-medium">Items</th>
                 <th className="px-5 py-3 font-medium">Method</th>
                 <th className="px-5 py-3 text-right font-medium">Refund</th>
@@ -96,25 +112,28 @@ export default function ReturnsPage() {
             <tbody>
               {returns.map((r) => {
                 const isOpen = expanded === r.id;
-                const dt = new Date(r.dateTime);
                 return (
                   <Fragment key={r.id}>
                     <tr onClick={() => setExpanded(isOpen ? null : r.id)} className="cursor-pointer border-b border-border/60 hover:bg-muted/40">
                       <td className="px-5 py-3 font-medium">
                         <span className="inline-flex items-center gap-1">
                           <ChevronRight className={cn("size-4 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
-                          {dt.toLocaleDateString()} · {dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                          {formatPastTime(r.at)}
                         </span>
                       </td>
-                      <td className="px-5 py-3 font-mono text-xs text-muted-foreground">{r.id}</td>
+                      <td className="px-5 py-3 text-muted-foreground">
+                        {returnNumber(r.id)}
+                        {r.waiting && <Badge variant="warning" className="ml-2">Waiting to send</Badge>}
+                      </td>
                       <td className="px-5 py-3 text-muted-foreground">{r.reference || "—"}</td>
-                      <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{r.lines.length}</td>
+                      <td className="px-5 py-3 text-muted-foreground">{r.recordedBy || "—"}</td>
+                      <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{fmtQty(r.lines.reduce((a, l) => a + l.quantity, 0))}</td>
                       <td className="px-5 py-3"><Badge variant="muted">{r.method}</Badge></td>
                       <td className="px-5 py-3 text-right font-medium tabular-nums text-destructive">−{formatCurrency(r.refundTotal)}</td>
                     </tr>
                     {isOpen && (
                       <tr className="border-b border-border/60 bg-muted/20">
-                        <td colSpan={6} className="px-5 py-3">
+                        <td colSpan={7} className="px-5 py-3">
                           <div className="overflow-hidden rounded-lg border border-border bg-card">
                             <table className="w-full text-sm">
                               <tbody>
@@ -134,7 +153,7 @@ export default function ReturnsPage() {
                               </tbody>
                             </table>
                           </div>
-                          {r.customer && <p className="mt-2 text-xs text-muted-foreground">Customer: {r.customer} · handled by {r.cashier}</p>}
+                          {r.customer && <p className="mt-2 text-xs text-muted-foreground">Customer: {r.customer}</p>}
                         </td>
                       </tr>
                     )}
@@ -142,14 +161,16 @@ export default function ReturnsPage() {
                 );
               })}
               {returns.length === 0 && (
-                <tr><td colSpan={6} className="px-5 py-12 text-center text-muted-foreground">No returns recorded yet.</td></tr>
+                <tr><td colSpan={7} className="px-5 py-12 text-center text-muted-foreground">No returns in this period.</td></tr>
               )}
             </tbody>
           </table>
         </div>
       </Card>
+      </div>
+      )}
 
-      <NewReturnDrawer open={open} onClose={() => setOpen(false)} />
+      <NewReturnDrawer open={open} onClose={() => setOpen(false)} listed={returns} />
     </div>
   );
 }
@@ -163,19 +184,27 @@ function Kpi({ label, value, tone }: { label: string; value: string; tone?: "suc
   );
 }
 
-type DraftLine = ReturnLine;
+interface DraftLine {
+  productId: string;
+  name: string;
+  quantity: number; // whole items: stock is counted in whole items
+  unitPrice: number;
+  reason: ReturnReason;
+  restock: boolean;
+}
 
-function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+function NewReturnDrawer({ open, onClose, listed }: { open: boolean; onClose: () => void; listed: ReturnRecord[] }) {
   const products = useProductsStore((s) => s.products);
-  const recordReturn = useReturnsStore((s) => s.recordReturn);
   const notify = useNotificationsStore((s) => s.add);
-  const cashier = useAuthStore((s) => s.user?.name ?? "Cashier");
 
   const [reference, setReference] = useState("");
   const [customer, setCustomer] = useState("");
   const [method, setMethod] = useState<RefundMethod>("Cash");
   const [pick, setPick] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState(""); // the receipt number once it has been typed in full
+  const earlier = useReturnsFor(open ? receipt : "", listed);
 
   const matches = pick.trim()
     ? products.filter((p) => p.name.toLowerCase().includes(pick.toLowerCase()) || p.sku.toLowerCase().includes(pick.toLowerCase())).slice(0, 6)
@@ -183,7 +212,7 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
   const refundTotal = lines.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
 
   function reset() {
-    setReference(""); setCustomer(""); setMethod("Cash"); setPick(""); setLines([]);
+    setReference(""); setCustomer(""); setMethod("Cash"); setPick(""); setLines([]); setReceipt(""); setProblem(null);
   }
   function addProduct(id: string) {
     const p = products.find((x) => x.id === id);
@@ -199,38 +228,38 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
   }
 
   function submit() {
-    const returned = lines.map((l) => ({ ...l, quantity: Math.floor(l.quantity) })).filter((l) => l.quantity > 0);
+    const returned = lines.filter((l) => l.quantity > 0);
     if (returned.length === 0) return;
-    const record = recordReturn({
-      reference: reference.trim() || undefined,
-      customer: customer.trim() || undefined,
-      method,
-      cashier,
-      lines: returned.map((l) => ({ ...l })),
-    });
     // Resellable items go back into stock when this is applied.
-    void saveRecord("return", {
-      reference: reference.trim() || undefined,
-      customerName: customer.trim() || undefined,
-      method,
-      items: returned.map((l) => {
-        const product = products.find((p) => p.id === l.productId);
-        return {
-          productId: product?.id,
-          sku: product?.sku ?? l.productId,
-          name: l.name,
-          quantity: l.quantity,
-          unitPrice: l.unitPrice,
-          unitCost: product?.costPrice ?? 0,
-          reason: l.reason,
-          restock: l.restock,
-        };
-      }),
-    });
+    try {
+      enqueue("return", {
+        reference: reference.trim() || undefined,
+        customerName: customer.trim() || undefined,
+        method,
+        items: returned.map((l) => {
+          const product = products.find((p) => p.id === l.productId);
+          return {
+            productId: product?.id,
+            sku: product?.sku ?? l.productId,
+            name: l.name,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            unitCost: product?.costPrice ?? 0,
+            reason: l.reason,
+            restock: l.restock,
+          };
+        }),
+      });
+    } catch {
+      setProblem("This return couldn't be saved: the browser's storage is full or blocked. Don't refund the customer yet. Free some space and try again.");
+      return;
+    }
+    queueChanged();
+    void flushQueue();
     notify({
       kind: "return",
       title: "Return processed",
-      body: `${formatCurrency(record.refundTotal)} refunded · ${returned.length} item(s) · ${method}`,
+      body: `${formatCurrency(refundTotal)} refunded · ${returned.length} item(s) · ${method}`,
       href: "/returns",
     });
     reset();
@@ -245,6 +274,7 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
       subtitle="Refund returned goods"
       footer={
         <div className="space-y-2">
+          {problem && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{problem}</p>}
           <div className="flex items-center justify-between text-sm">
             <span className="text-muted-foreground">Refund total</span>
             <span className="font-semibold tabular-nums text-destructive">{formatCurrency(refundTotal)}</span>
@@ -262,13 +292,28 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
         <div className="grid grid-cols-2 gap-3">
           <label className="space-y-1">
             <span className="text-xs font-medium text-muted-foreground">Original receipt (optional)</span>
-            <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="R-123456" />
+            <Input value={reference} onChange={(e) => setReference(e.target.value)} onBlur={() => setReceipt(reference)} placeholder="R-123456" />
           </label>
           <label className="space-y-1">
             <span className="text-xs font-medium text-muted-foreground">Customer (optional)</span>
             <Input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Name" />
           </label>
         </div>
+
+        {earlier.length > 0 && (
+          <div role="alert" className="flex gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+            <div>
+              <p className="font-medium">This receipt already has a refund</p>
+              {earlier.map((r) => (
+                <p key={r.id} className="mt-0.5 text-xs text-muted-foreground">
+                  {formatCurrency(r.refundTotal)} by {r.recordedBy || "another user"}, {formatPastTime(r.at)}:{" "}
+                  {r.lines.map((l) => `${formatNumber(l.quantity)} ${l.name}`).join(", ")}
+                </p>
+              ))}
+            </div>
+          </div>
+        )}
 
         <label className="block space-y-1">
           <span className="text-xs font-medium text-muted-foreground">Refund method</span>
@@ -321,7 +366,7 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
                   <div className="mt-2 grid grid-cols-2 gap-2">
                     <label className="space-y-0.5">
                       <span className="text-[11px] text-muted-foreground">Qty {unit && `(${unit})`}</span>
-                      <input type="number" min={0} step="0.01" value={l.quantity} onChange={(e) => patch(l.productId, { quantity: Math.max(0, Number(e.target.value)) })} className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm" />
+                      <input type="number" min={0} step={1} value={l.quantity} onChange={(e) => patch(l.productId, { quantity: Math.max(0, Math.floor(Number(e.target.value))) })} className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm" />
                     </label>
                     <label className="space-y-0.5">
                       <span className="text-[11px] text-muted-foreground">Refund / unit (₵)</span>

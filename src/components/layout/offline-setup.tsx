@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { saveApp } from "@/lib/offline/app-cache";
+import { useSyncStatus } from "@/lib/offline/sync";
 import { downloadForOffline, keepQueries } from "@/lib/offline/saved-queries";
 import { useAuthStore } from "@/store/auth-store";
 
@@ -21,7 +22,7 @@ export function OfflineSetup() {
     if (!userId || !role || !user) return;
     const prepare = () => {
       void saveApp(role);
-      if (navigator.onLine) void downloadForOffline(client, user);
+      if (useSyncStatus.getState().reachable) void downloadForOffline(client, user);
     };
     const first = setTimeout(prepare, 1500); // let the page the user asked for load first
     const timer = setInterval(prepare, REPEAT);

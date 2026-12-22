@@ -2,14 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { Cloud, CloudOff, RefreshCw } from "lucide-react";
-import { useOnline } from "@/hooks/use-online";
 import { onQueueChange, queueItems } from "@/lib/offline/queue";
 import { flushQueue, refreshProducts, useSyncStatus } from "@/lib/offline/sync";
 import { cn } from "@/lib/utils";
 
 /** What is really happening: is the server answering, and is anything still on this device only? */
 export function SyncIndicator() {
-  const online = useOnline();
   const reachable = useSyncStatus((s) => s.reachable);
   const syncing = useSyncStatus((s) => s.syncing);
   const [waiting, setWaiting] = useState(0);
@@ -20,7 +18,7 @@ export function SyncIndicator() {
     return onQueueChange(read);
   }, []);
 
-  const state = !online || !reachable ? "offline" : waiting > 0 ? "pending" : "synced";
+  const state = !reachable ? "offline" : waiting > 0 ? "pending" : "synced";
 
   return (
     <button

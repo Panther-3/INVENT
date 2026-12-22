@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useUnsent } from "@/hooks/use-unsent";
 import { toInputValue } from "@/lib/date-range";
 import { getJson } from "@/lib/http";
 import type { MySale, MySalesData } from "@/lib/my-sales";
-import { onQueueChange, queueItems, type QueueItem } from "@/lib/offline/queue";
+import type { QueueItem } from "@/lib/offline/queue";
 import { useAuthStore } from "@/store/auth-store";
 
 export const mySalesQuery = (userId?: string) => ({
@@ -43,28 +44,7 @@ export function useMySales() {
   });
   const { data, dataUpdatedAt } = query;
 
-  const [queue, setQueue] = useState<QueueItem[]>([]);
-  // A change that has just been sent leaves the queue a moment before the
-  // database's new figures arrive. Keep counting it until they do.
-  const [justSent, setJustSent] = useState<{ item: QueueItem; at: number }[]>([]);
-  const last = useRef<QueueItem[]>([]);
-  useEffect(() => {
-    const read = () => {
-      const all = queueItems().filter((i) => i.userId === userId);
-      const now = all.filter((i) => !i.rejected);
-      const gone = last.current.filter((i) => !all.some((x) => x.id === i.id)).map((item) => ({ item, at: Date.now() }));
-      if (gone.length) setJustSent((s) => [...s, ...gone]);
-      last.current = now;
-      setQueue(now);
-    };
-    last.current = [];
-    setJustSent([]);
-    read();
-    return onQueueChange(read);
-  }, [userId]);
-  useEffect(() => {
-    setJustSent((s) => (s.some((x) => x.at <= dataUpdatedAt) ? s.filter((x) => x.at > dataUpdatedAt) : s));
-  }, [dataUpdatedAt]);
+  const { queue, justSent } = useUnsent(userId, dataUpdatedAt);
 
   const today = toInputValue(new Date());
   const figures = useMemo(() => {
