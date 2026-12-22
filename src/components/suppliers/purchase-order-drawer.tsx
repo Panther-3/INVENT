@@ -9,7 +9,7 @@ import { useNotificationsStore } from "@/store/notifications-store";
 import { useRefreshAccounts } from "@/hooks/use-accounts";
 import { newId } from "@/lib/outbox";
 import { send } from "@/lib/http";
-import { stockIn } from "@/lib/stock";
+import { refreshProducts } from "@/lib/offline/sync";
 import { PAY_METHODS, type SupplierAccount } from "@/lib/accounts";
 import { formatDay, toInputValue } from "@/lib/date-range";
 import { formatCurrency, formatNumber, cn } from "@/lib/utils";
@@ -129,7 +129,7 @@ export function PurchaseOrderDrawer({
     setLines((prev) => prev.map((l) => (l.productId === id ? { ...l, ...v } : l)));
 
   // --- figures and checks ---
-  const badQty = (l: DraftLine) => !(num(l.quantity) > 0);
+  const badQty = (l: DraftLine) => !(Number.isInteger(num(l.quantity)) && num(l.quantity) > 0);
   const badCost = (l: DraftLine) => !(num(l.unitCost) >= 0);
   const lineTotal = (l: DraftLine) => (badQty(l) || badCost(l) ? 0 : num(l.quantity) * num(l.unitCost));
   const total = round2(lines.reduce((s, l) => s + lineTotal(l), 0));
@@ -139,7 +139,7 @@ export function PurchaseOrderDrawer({
   const errors: string[] = [];
   if (!supplier) errors.push("Choose a supplier.");
   if (lines.length === 0) errors.push("Add at least one product.");
-  if (lines.some(badQty)) errors.push("Enter a quantity above 0 for every item.");
+  if (lines.some(badQty)) errors.push("Enter a whole quantity above 0 for every item.");
   if (lines.some(badCost)) errors.push("Enter a unit cost for every item.");
   if (lines.length > 0 && !lines.some(badQty) && !lines.some(badCost) && total <= 0) errors.push("The order total must be above zero.");
   if (!date || date > today()) errors.push("The order date can't be in the future.");
@@ -174,9 +174,8 @@ export function PurchaseOrderDrawer({
         lines: orderLines,
         ...(amount > 0 ? { paidNow: { amount, method: payMethod } } : {}),
       });
-      // Stock is still kept on this device: add the goods here once the order is saved.
-      if (received) stockIn(orderLines);
-      await refresh();
+      // The server put received goods into stock with the order.
+      await Promise.all([refresh(), received ? refreshProducts() : null]);
 
       const parts = [order.number, supplier.name, formatCurrency(order.total ?? total)];
       if (amount > 0) parts.push(`paid ${formatCurrency(amount)}`);

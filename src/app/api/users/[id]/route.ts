@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/auth";
-import { getAuth, canManageUsers } from "@/lib/session";
+import { errorCode, requireUser } from "@/lib/api";
+import { canManageUsers, setAuthCookie } from "@/lib/session";
 
 const ROLES = ["SUPER_ADMIN", "BUSINESS_OWNER", "MANAGER", "CASHIER", "ACCOUNTANT"] as const;
 const safeSelect = {
@@ -19,8 +20,8 @@ const patchSchema = z.object({
 });
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await getAuth();
-  if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
   if (!canManageUsers(auth.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const { id } = await params;
@@ -40,10 +41,21 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const data: Record<string, unknown> = { ...rest };
   if (email) data.email = email.toLowerCase();
   if (password) data.passwordHash = await hashPassword(password);
+  // A new password or deactivation signs the user out on every device.
+  if (password || parsed.data.isActive === false) data.sessionVersion = { increment: 1 };
 
   try {
-    const user = await prisma.user.update({ where: { id }, data, select: safeSelect });
-    return NextResponse.json({ user });
+    const { sessionVersion, ...user } = await prisma.user.update({
+      where: { id },
+      data,
+      select: { ...safeSelect, sessionVersion: true },
+    });
+    const res = NextResponse.json({ user });
+    // Changing your own password keeps you signed in on this device.
+    if (id === auth.sub) {
+      setAuthCookie(res, req, { sub: user.id, businessId: auth.businessId, role: user.role, name: user.name, sv: sessionVersion });
+    }
+    return res;
   } catch (e: unknown) {
     if (e && typeof e === "object" && "code" in e && (e as { code?: string }).code === "P2002") {
       return NextResponse.json({ error: "That email is already in use." }, { status: 409 });
@@ -53,8 +65,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 }
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await getAuth();
-  if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
   if (!canManageUsers(auth.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const { id } = await params;
@@ -63,6 +75,16 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const target = await prisma.user.findFirst({ where: { id, businessId: auth.businessId } });
   if (!target) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
-  await prisma.user.delete({ where: { id } });
+  try {
+    await prisma.user.delete({ where: { id } });
+  } catch (e) {
+    if (errorCode(e) === "P2003") {
+      return NextResponse.json(
+        { error: `${target.name} has sales or other records, so they can't be deleted. Deactivate them instead.` },
+        { status: 409 }
+      );
+    }
+    throw e;
+  }
   return NextResponse.json({ ok: true });
 }

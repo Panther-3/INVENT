@@ -6,22 +6,29 @@ import type { SessionUser } from "@/types";
 
 interface AuthState {
   user: SessionUser | null;
-  token: string | null;
-  setSession: (user: SessionUser, token: string) => void;
-  signOut: () => void;
+  setUser: (user: SessionUser | null) => void;
 }
 
-// NOTE: this persists the demo session in localStorage so the starter is usable
-// without a backend. For production, store the JWT in an httpOnly cookie set by
-// the server and treat the client store as a non-authoritative cache.
+/**
+ * Who the server last said is signed in. For display only.
+ *
+ * This is not the login: that is an httpOnly cookie page scripts can't read,
+ * checked by the server on every request. Editing this copy changes nothing but
+ * the labels on this screen until the next check. It is saved so the app can
+ * keep working through a connection failure (see AuthGuard).
+ */
 export const useAuthStore = create<AuthState>()(
   persist(
     (set) => ({
       user: null,
-      token: null,
-      setSession: (user, token) => set({ user, token }),
-      signOut: () => set({ user: null, token: null }),
+      setUser: (user) => set({ user }),
     }),
-    { name: "businessflow-auth" }
+    {
+      name: "businessflow-auth",
+      version: 1,
+      // Version 0 also kept a copy of the login token here. Drop it.
+      migrate: (saved) => ({ user: (saved as { user?: SessionUser } | null)?.user ?? null }) as AuthState,
+      partialize: (s) => ({ user: s.user }) as AuthState,
+    }
   )
 );

@@ -1,0 +1,567 @@
+// Server side of the sync: validates each change and applies it exactly once.
+import type { Prisma } from "@prisma/client";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { dbFail, errorCode, fail, recordedAt, requireUser, round2 } from "@/lib/api";
+import { EXPENSE_CATEGORIES } from "@/lib/finance";
+import { can, type Permission } from "@/lib/permissions";
+import {
+  PRODUCT_FIELDS,
+  type EditConflict,
+  type FieldValue,
+  type OpType,
+  type ProductField,
+  type ServerProduct,
+  type SyncResult,
+} from "@/lib/sync";
+import type { TokenPayload } from "@/lib/token";
+import type { Role } from "@/types";
+
+type Tx = Prisma.TransactionClient;
+interface Ctx {
+  tx: Tx;
+  auth: TokenPayload;
+  opId: string;
+  at: Date;
+  touched: Set<string>; // product ids whose figures changed
+}
+type Outcome = { conflicts?: EditConflict[] };
+
+/** The change can never be applied as sent. The device shows the reason. */
+class Refused extends Error {}
+
+// --- Stock ---------------------------------------------------------------------
+//
+// The rule that keeps stock right: nobody ever sends a total. Every change is an
+// amount added or taken away, applied by the database itself, so changes from
+// any number of devices add up in any order.
+
+export interface StockChange {
+  productId: string;
+  delta: number;
+  costPrice?: number;
+}
+
+/** Add to / take from stock, writing one history line per product. */
+export async function moveStock(
+  tx: Tx,
+  changes: StockChange[],
+  info: { type: "STOCK_IN" | "STOCK_OUT" | "ADJUSTMENT"; note: string; userId: string; operationId: string; at: Date }
+) {
+  const byProduct = new Map<string, StockChange>();
+  for (const c of changes) {
+    const prev = byProduct.get(c.productId);
+    byProduct.set(c.productId, { ...c, delta: (prev?.delta ?? 0) + c.delta, costPrice: c.costPrice ?? prev?.costPrice });
+  }
+  const oversold: { name: string; quantity: number }[] = [];
+  // Always the same order, so two sales of the same products can't block each other.
+  const ordered = [...byProduct.values()].sort((a, b) => (a.productId < b.productId ? -1 : 1));
+  for (const c of ordered) {
+    const p = await tx.product.update({
+      where: { id: c.productId },
+      data: { quantity: { increment: c.delta }, ...(c.costPrice ? { costPrice: c.costPrice } : {}) },
+      select: { name: true, quantity: true },
+    });
+    if (p.quantity < 0 && p.quantity - c.delta >= 0) oversold.push(p);
+  }
+  await tx.inventoryMovement.createMany({
+    data: ordered
+      .filter((c) => c.delta !== 0)
+      .map((c) => ({
+        productId: c.productId,
+        type: info.type,
+        quantity: c.delta,
+        note: info.note,
+        userId: info.userId,
+        operationId: info.operationId,
+        createdAt: info.at,
+      })),
+  });
+  return oversold;
+}
+
+/** Find products by id, or by SKU for records made before products had database ids. */
+export async function productLookup(tx: Tx, businessId: string, refs: { productId?: string; sku?: string }[]) {
+  const keys = [...new Set(refs.flatMap((r) => [r.productId, r.sku]).filter((k): k is string => !!k))];
+  const found = await tx.product.findMany({
+    where: { businessId, OR: [{ id: { in: keys } }, { sku: { in: keys } }] },
+    select: { id: true, sku: true, costPrice: true },
+  });
+  const byId = new Map(found.map((p) => [p.id, p]));
+  const bySku = new Map(found.map((p) => [p.sku, p]));
+  return (r: { productId?: string; sku?: string }) =>
+    (r.productId && (byId.get(r.productId) ?? bySku.get(r.productId))) || (r.sku && bySku.get(r.sku)) || null;
+}
+
+async function warnOversold(ctx: Ctx, oversold: { name: string; quantity: number }[]) {
+  if (oversold.length === 0) return;
+  await ctx.tx.notification.create({
+    data: {
+      businessId: ctx.auth.businessId,
+      type: "stock",
+      title: "Sold more than the recorded stock",
+      body: `${oversold.map((o) => `${o.name} (${o.quantity})`).join(", ")}. Count the shelf and correct it in Inventory.`.slice(0, 500),
+      href: "/inventory",
+    },
+  });
+}
+
+// --- Sales ---------------------------------------------------------------------
+
+const METHOD_TO_DB = { Cash: "CASH", "Mobile Money": "MOBILE_MONEY", Card: "CARD" } as const;
+
+const saleSchema = z.object({
+  reference: z.string().min(1).max(40),
+  method: z.enum(["Cash", "Mobile Money", "Card"]),
+  tax: z.number().min(0),
+  discount: z.number().min(0).default(0),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().max(64).optional(),
+        sku: z.string().max(120),
+        name: z.string().min(1).max(300),
+        unitPrice: z.number().positive(),
+        unitCost: z.number().min(0),
+        quantity: z.number().int().positive(),
+      })
+    )
+    .min(1)
+    .max(500),
+});
+
+/**
+ * A sale has already happened in the shop by the time it arrives, so it is
+ * never turned away for lack of stock. If two devices sold the last item, both
+ * sales count, stock goes below zero, and everyone is told to count the shelf.
+ */
+async function applySale(ctx: Ctx, s: z.infer<typeof saleSchema>): Promise<Outcome> {
+  const { tx, auth, opId, at } = ctx;
+  const existing = await tx.sale.findUnique({ where: { id: opId }, select: { businessId: true } });
+  if (existing) {
+    if (existing.businessId !== auth.businessId) throw new Refused("Invalid sale");
+    return {}; // saved before stock was shared; its reply never reached the device
+  }
+
+  const find = await productLookup(tx, auth.businessId, s.items);
+  const items = s.items.map((i) => {
+    const p = find(i);
+    return {
+      productId: p?.id ?? null,
+      name: i.name,
+      unitPrice: i.unitPrice,
+      // The shop's own cost price, not the device's.
+      unitCost: p && Number(p.costPrice) > 0 ? Number(p.costPrice) : i.unitCost,
+      quantity: i.quantity,
+      lineTotal: round2(i.unitPrice * i.quantity),
+    };
+  });
+  const subtotal = round2(items.reduce((a, i) => a + i.lineTotal, 0));
+  const tax = round2(s.tax);
+  const discount = round2(s.discount);
+  const total = round2(subtotal - discount + tax);
+  if (total < 0) throw new Refused("Discount is larger than the sale");
+
+  // Two devices can print the same receipt number while offline. Keep both sales.
+  const clash = await tx.sale.findUnique({ where: { reference: s.reference }, select: { id: true } });
+  const reference = clash ? `${s.reference}-${opId.slice(-4).toUpperCase()}` : s.reference;
+
+  await tx.sale.create({
+    data: {
+      id: opId,
+      businessId: auth.businessId,
+      cashierId: auth.sub,
+      reference,
+      subtotal,
+      discount,
+      tax,
+      total,
+      createdAt: at,
+      items: { create: items },
+      payments: { create: { method: METHOD_TO_DB[s.method], amount: total, createdAt: at } },
+    },
+  });
+
+  const sold = items.flatMap((i) => (i.productId ? [{ productId: i.productId, delta: -i.quantity }] : []));
+  sold.forEach((c) => ctx.touched.add(c.productId));
+  const oversold = await moveStock(tx, sold, {
+    type: "STOCK_OUT", note: `Sale ${reference}`, userId: auth.sub, operationId: opId, at,
+  });
+  await warnOversold(ctx, oversold);
+  return {};
+}
+
+// --- Returns -------------------------------------------------------------------
+
+const returnSchema = z.object({
+  reference: z.string().max(60).optional(),
+  customerName: z.string().max(200).optional(),
+  method: z.enum(["Cash", "Mobile Money", "Card", "Store credit"]),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().max(64).optional(),
+        sku: z.string().max(120),
+        name: z.string().min(1).max(300),
+        quantity: z.number().int("Return whole items only.").positive(),
+        unitPrice: z.number().min(0),
+        unitCost: z.number().min(0),
+        reason: z.string().max(40),
+        restock: z.boolean(),
+      })
+    )
+    .min(1)
+    .max(500),
+});
+
+async function applyReturn(ctx: Ctx, r: z.infer<typeof returnSchema>): Promise<Outcome> {
+  const { tx, auth, opId, at } = ctx;
+  if (await tx.saleReturn.findUnique({ where: { id: opId }, select: { id: true } })) return {};
+  const find = await productLookup(tx, auth.businessId, r.items);
+  const items = r.items.map((i) => {
+    const p = find(i);
+    return { ...i, productId: p?.id, unitCost: p && Number(p.costPrice) > 0 ? Number(p.costPrice) : i.unitCost };
+  });
+  await tx.saleReturn.create({
+    data: {
+      id: opId,
+      businessId: auth.businessId,
+      recordedById: auth.sub,
+      reference: r.reference || null,
+      customerName: r.customerName || null,
+      method: r.method,
+      refundTotal: round2(items.reduce((a, i) => a + i.unitPrice * i.quantity, 0)),
+      restockedCost: round2(items.reduce((a, i) => a + (i.restock ? i.unitCost * i.quantity : 0), 0)),
+      items: items as unknown as Prisma.InputJsonValue,
+      createdAt: at,
+    },
+  });
+  const back = items.flatMap((i) => (i.restock && i.productId ? [{ productId: i.productId, delta: i.quantity }] : []));
+  back.forEach((c) => ctx.touched.add(c.productId));
+  await moveStock(tx, back, {
+    type: "STOCK_IN", note: `Return${r.reference ? ` ${r.reference}` : ""}`, userId: auth.sub, operationId: opId, at,
+  });
+  return {};
+}
+
+// --- Expenses and payments -----------------------------------------------------
+
+const expenseSchema = z.object({
+  category: z.enum(EXPENSE_CATEGORIES),
+  description: z.string().trim().min(1).max(300),
+  method: z.string().max(40),
+  amount: z.number().positive(),
+});
+
+async function applyExpense({ tx, auth, opId, at }: Ctx, e: z.infer<typeof expenseSchema>): Promise<Outcome> {
+  if (await tx.expense.findUnique({ where: { id: opId }, select: { id: true } })) return {};
+  await tx.expense.create({
+    data: { id: opId, businessId: auth.businessId, recordedById: auth.sub, ...e, amount: round2(e.amount), incurredAt: at },
+  });
+  return {};
+}
+
+const paymentSchema = z.object({
+  type: z.enum(["CUSTOMER", "SUPPLIER"]),
+  partyName: z.string().min(1).max(200),
+  reference: z.string().max(60).optional(),
+  method: z.string().max(40).optional(),
+  amount: z.number().positive(),
+});
+
+/**
+ * Payments queued by an older version of the app, which knew accounts by name
+ * only. (Payments made now go straight to the account and need a connection.)
+ */
+async function applyPayment({ tx, auth, opId, at }: Ctx, p: z.infer<typeof paymentSchema>): Promise<Outcome> {
+  if (await tx.accountPayment.findUnique({ where: { id: opId }, select: { id: true } })) return {};
+  const links: { customerId?: string; supplierId?: string; purchaseOrderId?: string } = {};
+  const byName = { businessId: auth.businessId, name: { equals: p.partyName.trim(), mode: "insensitive" as const } };
+  if (p.type === "CUSTOMER") {
+    const matches = await tx.customer.findMany({ where: byName, select: { id: true }, take: 2 });
+    if (matches.length === 1) links.customerId = matches[0].id;
+  } else {
+    const matches = await tx.supplier.findMany({ where: byName, select: { id: true }, take: 2 });
+    if (matches.length === 1) {
+      links.supplierId = matches[0].id;
+      const order = p.reference
+        ? await tx.purchaseOrder.findFirst({
+            where: { businessId: auth.businessId, supplierId: matches[0].id, number: p.reference },
+            select: { id: true },
+          })
+        : null;
+      if (order) links.purchaseOrderId = order.id;
+    }
+  }
+  await tx.accountPayment.create({
+    data: {
+      id: opId, businessId: auth.businessId, recordedById: auth.sub, type: p.type, partyName: p.partyName,
+      reference: p.reference || null, method: p.method || null, amount: round2(p.amount), createdAt: at, ...links,
+    },
+  });
+  return {};
+}
+
+// --- Products ------------------------------------------------------------------
+
+const text = (max: number) => z.string().trim().max(max).nullable().transform((v) => v || null);
+const money = z.number().min(0, "Prices can't be negative.").max(10_000_000).transform(round2);
+const fieldSchemas = {
+  name: z.string().trim().min(1, "The product needs a name.").max(200),
+  sku: z.string().trim().min(1, "The product needs a SKU.").max(120),
+  category: z.string().trim().min(1, "The product needs a category.").max(80),
+  brand: text(120),
+  subCategory: text(120),
+  specifications: text(300),
+  unitOfMeasure: text(60),
+  packaging: text(60),
+  costPrice: money,
+  sellingPrice: money,
+  reorderLevel: z.number().int("The reorder level must be a whole number.").min(0).max(1_000_000),
+} satisfies Record<ProductField, z.ZodTypeAny>;
+
+const wholeStock = z.number().int("Stock must be a whole number.").min(-1_000_000).max(1_000_000);
+
+const createSchema = z.object({ ...fieldSchemas, source: text(120).optional(), quantity: wholeStock });
+
+async function categoryId(tx: Tx, businessId: string, name: string) {
+  const c = await tx.category.upsert({
+    where: { businessId_name: { businessId, name } },
+    create: { businessId, name },
+    update: {},
+    select: { id: true },
+  });
+  return c.id;
+}
+
+async function applyProductCreate(ctx: Ctx, p: z.infer<typeof createSchema>): Promise<Outcome> {
+  const { tx, auth, opId, at } = ctx;
+  const { category, quantity, source, ...fields } = p;
+  const taken = await tx.product.findUnique({
+    where: { businessId_sku: { businessId: auth.businessId, sku: p.sku } },
+    select: { id: true, name: true, isActive: true, quantity: true },
+  });
+  if (taken?.isActive) throw new Refused(`SKU ${p.sku} is already used by ${taken.name}.`);
+  const data = { ...fields, categoryId: await categoryId(tx, auth.businessId, category), isActive: true };
+  // Adding back a product that was deleted brings its record (and history) back.
+  const row = taken
+    ? await tx.product.update({ where: { id: taken.id }, data, select: { id: true } })
+    : await tx.product.create({
+        data: { id: opId, businessId: auth.businessId, source: source ?? "Manual entry", ...data },
+        select: { id: true },
+      });
+  ctx.touched.add(row.id);
+  await moveStock(tx, [{ productId: row.id, delta: quantity - (taken?.quantity ?? 0) }], {
+    type: "ADJUSTMENT", note: "Product added", userId: auth.sub, operationId: opId, at,
+  });
+  return {};
+}
+
+const anyValue = z.union([z.string(), z.number(), z.null()]);
+const updateSchema = z.object({
+  productId: z.string().max(64),
+  sku: z.string().max(120).optional(),
+  changes: z.record(z.string(), z.object({ from: anyValue, to: anyValue })).default({}),
+  // A corrected count travels as the difference, so sales made elsewhere still count.
+  stock: z.object({ delta: wholeStock, counted: wholeStock }).optional(),
+});
+
+const same = (a: FieldValue, b: FieldValue) =>
+  typeof a === "number" || typeof b === "number" ? round2(Number(a ?? 0)) === round2(Number(b ?? 0)) : (a || "") === (b || "");
+
+/**
+ * Edits merge field by field. Two people changing different fields both
+ * succeed. If they changed the same field, the first one to reach the server
+ * stays, and the other person is told so rather than silently overwritten.
+ */
+async function applyProductUpdate(ctx: Ctx, u: z.infer<typeof updateSchema>): Promise<Outcome> {
+  const { tx, auth, opId, at } = ctx;
+  const match = (await productLookup(tx, auth.businessId, [u]))(u);
+  if (!match) throw new Refused("That product no longer exists.");
+  await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${match.id} FOR UPDATE`;
+  const p = await tx.product.findUniqueOrThrow({ where: { id: match.id }, include: { category: true } });
+  if (!p.isActive) throw new Refused(`${p.name} was deleted by someone else.`);
+  ctx.touched.add(p.id);
+
+  const now: Record<ProductField, FieldValue> = {
+    name: p.name, sku: p.sku, category: p.category?.name ?? "Misc", brand: p.brand, subCategory: p.subCategory,
+    specifications: p.specifications, unitOfMeasure: p.unitOfMeasure, packaging: p.packaging,
+    costPrice: Number(p.costPrice), sellingPrice: Number(p.sellingPrice), reorderLevel: p.reorderLevel,
+  };
+  const data: Record<string, unknown> = {};
+  const conflicts: EditConflict[] = [];
+  for (const [key, change] of Object.entries(u.changes)) {
+    if (!(key in PRODUCT_FIELDS)) throw new Refused("Invalid product change");
+    const field = key as ProductField;
+    const parsed = fieldSchemas[field].safeParse(change.to);
+    if (!parsed.success) throw new Refused(parsed.error.issues[0]?.message ?? "Invalid product change");
+    const to = parsed.data as FieldValue;
+    if (same(now[field], to)) continue;
+    if (!same(now[field], change.from)) {
+      conflicts.push({ product: p.name, field: PRODUCT_FIELDS[field], yours: String(to ?? "—"), kept: String(now[field] ?? "—") });
+      continue;
+    }
+    if (field === "sku") {
+      const clash = await tx.product.findUnique({
+        where: { businessId_sku: { businessId: auth.businessId, sku: String(to) } }, select: { name: true },
+      });
+      if (clash) throw new Refused(`SKU ${to} is already used by ${clash.name}.`);
+    }
+    if (field === "category") data.categoryId = await categoryId(tx, auth.businessId, String(to));
+    else data[field] = to;
+  }
+  if (Object.keys(data).length) await tx.product.update({ where: { id: p.id }, data });
+  if (u.stock && u.stock.delta !== 0) {
+    await moveStock(tx, [{ productId: p.id, delta: u.stock.delta }], {
+      type: "ADJUSTMENT", note: `Stock corrected to ${u.stock.counted}`, userId: auth.sub, operationId: opId, at,
+    });
+  }
+  return conflicts.length ? { conflicts } : {};
+}
+
+const deleteSchema = z.object({ productId: z.string().max(64), sku: z.string().max(120).optional() });
+
+/** Hidden rather than erased: past sales, and sales still on their way, keep pointing at it. */
+async function applyProductDelete(ctx: Ctx, d: z.infer<typeof deleteSchema>): Promise<Outcome> {
+  const match = (await productLookup(ctx.tx, ctx.auth.businessId, [d]))(d);
+  if (!match) return {}; // already gone
+  await ctx.tx.product.update({ where: { id: match.id }, data: { isActive: false } });
+  ctx.touched.add(match.id);
+  return {};
+}
+
+// --- Applying ------------------------------------------------------------------
+
+type Handler = { needs: (payload: unknown) => Permission; run: (ctx: Ctx, payload: unknown) => Promise<Outcome> };
+
+function handler<S extends z.ZodTypeAny>(
+  needs: Permission | ((payload: unknown) => Permission),
+  schema: S,
+  apply: (ctx: Ctx, payload: z.infer<S>) => Promise<Outcome>
+): Handler {
+  return {
+    needs: typeof needs === "function" ? needs : () => needs,
+    run: (ctx, payload) => {
+      const parsed = schema.safeParse(payload);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        throw new Refused(issue && issue.code !== "invalid_type" ? issue.message : "This record is incomplete.");
+      }
+      return apply(ctx, parsed.data);
+    },
+  };
+}
+
+const HANDLERS: Record<OpType, Handler> = {
+  sale: handler("pos:use", saleSchema, applySale),
+  return: handler("returns:use", returnSchema, applyReturn),
+  expense: handler("finance:manage", expenseSchema, applyExpense),
+  payment: handler(
+    (p) => ((p as { type?: string } | null)?.type === "CUSTOMER" ? "customers:view" : "suppliers:view"),
+    paymentSchema,
+    applyPayment
+  ),
+  "product.create": handler("inventory:manage", createSchema, applyProductCreate),
+  "product.update": handler("inventory:manage", updateSchema, applyProductUpdate),
+  "product.delete": handler("inventory:manage", deleteSchema, applyProductDelete),
+};
+
+export const opSchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
+  type: z.enum(["sale", "return", "expense", "payment", "product.create", "product.update", "product.delete"]),
+  createdAt: z.string().datetime(),
+  payload: z.unknown(),
+});
+
+/**
+ * Apply one change. The change's id is written first, in the same transaction
+ * as its effects: either both are saved or neither is. A second copy of the
+ * same change waits for the first, finds the id taken, and does nothing.
+ *
+ * Throws only when the database can't do its job, meaning "try again later".
+ */
+export async function applyOperation(
+  auth: TokenPayload,
+  op: z.infer<typeof opSchema>,
+  touched: Set<string>
+): Promise<SyncResult> {
+  const h = HANDLERS[op.type];
+  if (!can(auth.role as Role, h.needs(op.payload))) {
+    return { id: op.id, status: "rejected", error: "Your role doesn't have access to this." };
+  }
+  for (let attempt = 1; ; attempt++) {
+    const mine = new Set<string>();
+    try {
+      const outcome = await prisma.$transaction(
+        async (tx) => {
+          const at = recordedAt(op.createdAt);
+          await tx.syncOperation.create({
+            data: { id: op.id, businessId: auth.businessId, userId: auth.sub, type: op.type, recordedAt: at },
+          });
+          const result = await h.run({ tx, auth, opId: op.id, at, touched: mine }, op.payload);
+          if (result.conflicts) {
+            await tx.syncOperation.update({
+              where: { id: op.id },
+              data: { result: result as unknown as Prisma.InputJsonValue },
+            });
+          }
+          return result;
+        },
+        { maxWait: 10_000, timeout: 20_000 }
+      );
+      mine.forEach((id) => touched.add(id));
+      return { id: op.id, status: "applied", ...outcome };
+    } catch (e) {
+      if (e instanceof Refused) return { id: op.id, status: "rejected", error: e.message };
+      const code = errorCode(e);
+      if (code === "P2002") {
+        const done = await prisma.syncOperation.findUnique({ where: { id: op.id } });
+        if (done) {
+          return done.businessId === auth.businessId
+            ? { id: op.id, status: "duplicate", ...(done.result as Outcome) }
+            : { id: op.id, status: "rejected", error: "This record can't be used." };
+        }
+      }
+      // Lost a race with another device (same receipt number, or a deadlock): run it again.
+      if ((code === "P2002" || code === "P2034") && attempt < 4) continue;
+      throw e;
+    }
+  }
+}
+
+// --- Reading products ----------------------------------------------------------
+
+export async function serverProducts(businessId: string, ids?: string[]): Promise<ServerProduct[]> {
+  const rows = await prisma.product.findMany({
+    where: { businessId, ...(ids ? { id: { in: ids } } : { isActive: true }) },
+    include: { category: { select: { name: true } } },
+    orderBy: [{ category: { name: "asc" } }, { name: "asc" }, { sku: "asc" }],
+  });
+  return rows.map((p) => ({
+    id: p.id, name: p.name, sku: p.sku, category: p.category?.name ?? "Misc",
+    brand: p.brand, subCategory: p.subCategory, specifications: p.specifications,
+    unitOfMeasure: p.unitOfMeasure, packaging: p.packaging, department: p.department, source: p.source,
+    costPrice: Number(p.costPrice), sellingPrice: Number(p.sellingPrice),
+    quantity: p.quantity, reorderLevel: p.reorderLevel, active: p.isActive,
+  }));
+}
+
+/**
+ * The separate addresses used before /api/sync (/api/sales, /api/expenses …).
+ * A tab still running the older app keeps working, under exactly the same rules.
+ */
+export async function applyDirect(req: Request, type: OpType) {
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
+  const body = await req.json().catch(() => null);
+  const op = opSchema.safeParse({ id: body?.id, createdAt: body?.createdAt, type, payload: body });
+  if (!op.success) return fail(400, "Invalid record");
+  try {
+    const r = await applyOperation(auth, op.data, new Set());
+    if (r.status === "rejected") return fail(r.error?.startsWith("Your role") ? 403 : 400, r.error ?? "Invalid record");
+    return NextResponse.json({ id: r.id }, { status: r.status === "applied" ? 201 : 200 });
+  } catch (e) {
+    return dbFail(e);
+  }
+}

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { getAuth } from "@/lib/session";
+import { requireUser } from "@/lib/api";
 
 /**
  * Business-scoped notification feed.
@@ -14,10 +14,8 @@ import { getAuth } from "@/lib/session";
  */
 
 export async function GET() {
-  const auth = await getAuth();
-  if (!auth) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
 
   try {
     const items = await prisma.notification.findMany({
@@ -41,10 +39,8 @@ const createSchema = z.object({
 });
 
 export async function POST(req: Request) {
-  const auth = await getAuth();
-  if (!auth) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
 
   const json = await req.json().catch(() => null);
   const parsed = createSchema.safeParse(json);

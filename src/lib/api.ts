@@ -1,16 +1,25 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import type { TokenPayload } from "@/lib/auth";
+import { MissingSecretError, type TokenPayload } from "@/lib/token";
 import { can, type Permission } from "@/lib/permissions";
 import { getAuth } from "@/lib/session";
 import type { Role } from "@/types";
 
 export const fail = (status: number, error: string) => NextResponse.json({ error }, { status });
 
+/** The signed-in user, otherwise the error response to return. */
+export async function requireUser(): Promise<TokenPayload | NextResponse> {
+  try {
+    return (await getAuth()) ?? fail(401, "Your session has ended. Sign in again.");
+  } catch (e) {
+    return dbFail(e); // the database is unreachable: they are not signed out
+  }
+}
+
 /** The signed-in user if they hold any of the permissions, otherwise the error response to return. */
 export async function requireAny(...permissions: Permission[]): Promise<TokenPayload | NextResponse> {
-  const auth = await getAuth();
-  if (!auth) return fail(401, "Your session isn't connected to the database. Sign out and sign in again.");
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
   if (!permissions.some((p) => can(auth.role as Role, p))) {
     return fail(403, "Your role doesn't have access to this.");
   }
@@ -24,6 +33,7 @@ export function errorCode(e: unknown): string | undefined {
 /** Turn a database error into a message that says what to do about it. */
 export function dbFail(e: unknown) {
   console.error(e);
+  if (e instanceof MissingSecretError) return fail(500, e.message);
   const err = e as { code?: string; name?: string; message?: string };
   // Missing table/column, or a Prisma client generated before the schema changed.
   const outdated =

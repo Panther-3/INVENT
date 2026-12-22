@@ -246,7 +246,7 @@ function Transactions({ data, range }: { data: FinanceData; range: DateRange }) 
   function addExpense() {
     const amount = Number(draft.amount);
     if (!draft.description.trim() || !amount || amount <= 0) return;
-    record("/api/expenses", {
+    void record("expense", {
       category: draft.category,
       description: draft.description.trim(),
       method: draft.method,

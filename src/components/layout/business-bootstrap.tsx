@@ -29,7 +29,7 @@ export function BusinessBootstrap() {
         // Keep the cached session name in step with the saved business name.
         const auth = useAuthStore.getState();
         if (auth.user && business.name && auth.user.businessName !== business.name) {
-          auth.setSession({ ...auth.user, businessName: business.name }, auth.token ?? "");
+          auth.setUser({ ...auth.user, businessName: business.name });
         }
       } catch {
         /* offline or no backend — keep defaults */

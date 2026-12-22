@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { Search, Check, ShoppingCart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useProductsStore } from "@/store/products-store";
+import { ProductsLoading } from "@/components/inventory/products-loading";
 import { useCartStore } from "@/store/cart-store";
 import { useUIStore } from "@/store/ui-store";
 import { useAuthStore } from "@/store/auth-store";
@@ -12,6 +13,7 @@ import { formatCurrency, cn } from "@/lib/utils";
 
 export default function PosPage() {
   const products = useProductsStore((s) => s.products);
+  const loaded = useProductsStore((s) => s.loaded);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
   const [added, setAdded] = useState<string | null>(null);
@@ -46,6 +48,8 @@ export default function PosPage() {
     setAdded(id);
     setTimeout(() => setAdded((cur) => (cur === id ? null : cur)), 800);
   }
+
+  if (!loaded) return <ProductsLoading />;
 
   return (
     <div className="flex h-[calc(100vh-7rem)] flex-col gap-4">
@@ -90,7 +94,7 @@ export default function PosPage() {
         </select>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-2 gap-3 overflow-y-auto pr-1 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+      <div className="grid min-h-0 flex-1 grid-cols-2 content-start gap-3 overflow-y-auto pr-1 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
         {filtered.map((p) => {
           const justAdded = added === p.id;
           return (
@@ -111,7 +115,13 @@ export default function PosPage() {
                 <span className={cn("text-sm font-semibold", p.sellingPrice > 0 ? "text-brand" : "text-muted-foreground")}>
                   {p.sellingPrice > 0 ? formatCurrency(p.sellingPrice) : "Set price"}
                 </span>
-                {justAdded && <Check className="size-4 text-brand" />}
+                {justAdded ? (
+                  <Check className="size-4 text-brand" />
+                ) : (
+                  <span className={cn("text-xs tabular-nums", p.quantity <= 0 ? "text-destructive" : "text-muted-foreground")}>
+                    {p.quantity <= 0 ? "Out" : `${p.quantity} left`}
+                  </span>
+                )}
               </div>
             </button>
           );

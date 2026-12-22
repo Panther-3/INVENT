@@ -2,20 +2,15 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { dbFail, readRange, requireAny } from "@/lib/api";
 import {
-  EMPTY_FIGURES,
   STOCK_PURCHASE_CATEGORY,
   sumFigures,
-  type DayFigures,
   type FinanceData,
   type FinanceTransaction,
 } from "@/lib/finance";
+import { dayFigures, utc } from "@/lib/finance-server";
 
 const MAX_TRANSACTIONS = 1000;
 const DAY_MS = 86_400_000;
-
-// Prisma stores UTC in columns without a time zone. Passing plain UTC text and
-// casting keeps the comparison independent of the database's own time zone.
-const utc = (d: Date) => d.toISOString().slice(0, 23).replace("T", " ");
 
 /** Everything the Finance page shows for a date range, worked out from recorded transactions. */
 export async function GET(req: Request) {
@@ -29,39 +24,11 @@ export async function GET(req: Request) {
   const previousDays = Math.max(1, Math.round((to.getTime() - from.getTime()) / DAY_MS));
   const prevFrom = new Date(from.getTime() - previousDays * DAY_MS);
   const firstDay = new Date(from.getTime() + tz * 60_000).toISOString().slice(0, 10);
-  const [a, b, p] = [utc(from), utc(to), utc(prevFrom)];
+  const [a, b] = [utc(from), utc(to)];
 
   try {
-    const [sales, returns, expenses, categories, payments, transactions, counts] = await Promise.all([
-      prisma.$queryRaw<{ day: string; n: number; sales: number; discounts: number; tax: number; cogs: number }[]>`
-        SELECT to_char(s."createdAt" + make_interval(mins => ${tz}::int), 'YYYY-MM-DD') AS day,
-               count(*)::int AS n,
-               sum(s."subtotal")::float8 AS sales,
-               sum(s."discount")::float8 AS discounts,
-               sum(s."tax")::float8 AS tax,
-               coalesce(sum(c.cost), 0)::float8 AS cogs
-        FROM "Sale" s
-        LEFT JOIN LATERAL (
-          SELECT sum(i."unitCost" * i."quantity") AS cost FROM "SaleItem" i WHERE i."saleId" = s."id"
-        ) c ON true
-        WHERE s."businessId" = ${biz} AND s."status" = 'COMPLETED'
-          AND s."createdAt" >= ${p}::timestamp AND s."createdAt" <= ${b}::timestamp
-        GROUP BY 1`,
-      prisma.$queryRaw<{ day: string; refunds: number; restocked: number }[]>`
-        SELECT to_char("createdAt" + make_interval(mins => ${tz}::int), 'YYYY-MM-DD') AS day,
-               sum("refundTotal")::float8 AS refunds,
-               sum("restockedCost")::float8 AS restocked
-        FROM "SaleReturn"
-        WHERE "businessId" = ${biz}
-          AND "createdAt" >= ${p}::timestamp AND "createdAt" <= ${b}::timestamp
-        GROUP BY 1`,
-      prisma.$queryRaw<{ day: string; amount: number }[]>`
-        SELECT to_char("incurredAt" + make_interval(mins => ${tz}::int), 'YYYY-MM-DD') AS day,
-               sum("amount")::float8 AS amount
-        FROM "Expense"
-        WHERE "businessId" = ${biz} AND "status" = 'PAID' AND "category" <> ${STOCK_PURCHASE_CATEGORY}
-          AND "incurredAt" >= ${p}::timestamp AND "incurredAt" <= ${b}::timestamp
-        GROUP BY 1`,
+    const [all, categories, payments, transactions, counts] = await Promise.all([
+      dayFigures(biz, prevFrom, to, tz),
       prisma.$queryRaw<{ category: string; amount: number }[]>`
         SELECT "category", sum("amount")::float8 AS amount
         FROM "Expense"
@@ -123,28 +90,6 @@ export async function GET(req: Request) {
              AND "createdAt" >= ${a}::timestamp AND "createdAt" <= ${b}::timestamp))::int AS tx`,
     ]);
 
-    const byDay = new Map<string, DayFigures>();
-    const at = (day: string) => {
-      const row = byDay.get(day) ?? { ...EMPTY_FIGURES, day };
-      byDay.set(day, row);
-      return row;
-    };
-    for (const r of sales) {
-      const d = at(r.day);
-      d.saleCount += r.n;
-      d.sales += r.sales;
-      d.discounts += r.discounts;
-      d.tax += r.tax;
-      d.cogs += r.cogs;
-    }
-    for (const r of returns) {
-      const d = at(r.day);
-      d.returns += r.refunds;
-      d.cogs -= r.restocked;
-    }
-    for (const r of expenses) at(r.day).opex += r.amount;
-
-    const all = [...byDay.values()].sort((x, y) => x.day.localeCompare(y.day));
     const days = all.filter((d) => d.day >= firstDay);
     const paid = (type: string) => payments.find((x) => x.type === type)?.amount ?? 0;
     const restocking = categories.find((c) => c.category === STOCK_PURCHASE_CATEGORY)?.amount ?? 0;

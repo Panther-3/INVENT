@@ -152,7 +152,7 @@ function BusinessSection() {
       const b = data.business;
       setBusiness({ name: b.name, currency: b.currency, logo: b.logoUrl ?? null });
       const auth = useAuthStore.getState();
-      if (auth.user) auth.setSession({ ...auth.user, businessName: b.name }, auth.token ?? "");
+      if (auth.user) auth.setUser({ ...auth.user, businessName: b.name });
       setMsg({ tone: "success", text: "Saved. Changes apply across the app." });
     } catch {
       setMsg({ tone: "error", text: "Couldn't reach the server." });

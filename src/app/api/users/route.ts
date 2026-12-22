@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/auth";
-import { getAuth, canManageUsers } from "@/lib/session";
+import { requireUser } from "@/lib/api";
+import { canManageUsers } from "@/lib/session";
 
 const ROLES = ["SUPER_ADMIN", "BUSINESS_OWNER", "MANAGER", "CASHIER", "ACCOUNTANT"] as const;
 
@@ -13,8 +14,8 @@ const safeSelect = {
 
 // GET /api/users — everyone signed in may view their business's team.
 export async function GET() {
-  const auth = await getAuth();
-  if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
   const users = await prisma.user.findMany({
     where: { businessId: auth.businessId },
     select: safeSelect,
@@ -32,8 +33,8 @@ const createSchema = z.object({
 
 // POST /api/users — owner/admin creates a login for a teammate.
 export async function POST(req: Request) {
-  const auth = await getAuth();
-  if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
   if (!canManageUsers(auth.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const parsed = createSchema.safeParse(await req.json().catch(() => null));

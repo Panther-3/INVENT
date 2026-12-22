@@ -1,55 +1,148 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { CloudOff } from "lucide-react";
+import { AlertTriangle, CloudOff, X } from "lucide-react";
 import { useAuthStore } from "@/store/auth-store";
-import { flushOutbox, onOutboxChange, outboxItems, RECORDS_SAVED, type OutboxItem } from "@/lib/outbox";
+import { useProductsStore } from "@/store/products-store";
+import { onQueueChange, queueItems, type QueueItem } from "@/lib/offline/queue";
+import {
+  RECORDS_SAVED, discard, dismissNotices, flushQueue, refreshProducts, useSyncStatus,
+} from "@/lib/offline/sync";
 
-/** Sends waiting records in the background and says so when some can't be saved. */
+const LABEL: Record<QueueItem["type"], string> = {
+  sale: "Sale", return: "Return", expense: "Expense", payment: "Payment",
+  "product.create": "New product", "product.update": "Product change", "product.delete": "Product removal",
+};
+const REFRESH = 20_000;
+
+/**
+ * Keeps this device and the server in step: sends waiting changes, fetches
+ * current stock, and shows anything that needs a person to decide.
+ */
 export function OutboxSync() {
   const client = useQueryClient();
-  const userId = useAuthStore((s) => s.user?.id);
-  const [stuck, setStuck] = useState<OutboxItem[]>([]);
+  const user = useAuthStore((s) => s.user);
+  const userId = user?.id;
+  const businessId = user?.businessId;
+  const notices = useSyncStatus((s) => s.notices);
+  const reachable = useSyncStatus((s) => s.reachable);
+  const [items, setItems] = useState<QueueItem[]>([]);
+
+  const cycle = useCallback(async () => {
+    await flushQueue();
+    await refreshProducts();
+  }, []);
 
   useEffect(() => {
-    const read = () => setStuck(outboxItems().filter((i) => i.error));
-    const retry = () => void flushOutbox();
-    // Finance and Reports pick up newly saved records straight away.
-    const refresh = () => {
-      void client.invalidateQueries({ queryKey: ["finance"] });
-      void client.invalidateQueries({ queryKey: ["sales"] });
+    if (!userId) return;
+    // Another business's products must never show here, even for a moment.
+    const store = useProductsStore.getState();
+    if (store.businessId && businessId && store.businessId !== businessId) {
+      useProductsStore.setState({ base: [], products: [], businessId: null, loaded: false });
+    }
+    const read = (otherTab?: boolean) => {
+      setItems(queueItems());
+      if (otherTab) {
+        useProductsStore.getState().rebuild();
+        void refreshProducts();
+      }
     };
+    const saved = () => {
+      for (const key of ["finance", "sales", "customers", "suppliers"]) void client.invalidateQueries({ queryKey: [key] });
+    };
+    const now = () => void cycle();
     read();
-    retry();
-    const off = onOutboxChange(read);
-    const timer = setInterval(retry, 30_000);
-    window.addEventListener("online", retry);
-    window.addEventListener(RECORDS_SAVED, refresh);
+    now();
+    const off = onQueueChange(read);
+    const timer = setInterval(now, REFRESH);
+    window.addEventListener("online", now);
+    window.addEventListener("focus", now);
+    window.addEventListener(RECORDS_SAVED, saved);
     return () => {
       off();
       clearInterval(timer);
-      window.removeEventListener("online", retry);
-      window.removeEventListener(RECORDS_SAVED, refresh);
+      window.removeEventListener("online", now);
+      window.removeEventListener("focus", now);
+      window.removeEventListener(RECORDS_SAVED, saved);
     };
-  }, [client, userId]);
+  }, [client, userId, businessId, cycle]);
 
-  if (stuck.length === 0) return null;
+  const refused = items.filter((i) => i.rejected);
+  const stuck = items.filter((i) => i.error && !i.rejected);
+  const others = items.filter((i) => i.userId !== userId && !i.userId.startsWith("dev-"));
+  if (refused.length + stuck.length + others.length + notices.length === 0) return null;
+
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-4 z-40 flex max-w-sm items-start gap-3 rounded-lg border border-warning/40 bg-card p-3 text-sm shadow-lg print:hidden"
+      className="fixed bottom-4 left-4 z-40 max-h-[60vh] w-[22rem] max-w-[calc(100vw-2rem)] space-y-3 overflow-y-auto rounded-lg border border-warning/40 bg-card p-3 text-sm shadow-lg print:hidden"
     >
-      <CloudOff className="mt-0.5 size-4 shrink-0 text-warning" />
-      <div>
-        <p className="font-medium">
-          {stuck.length === 1 ? "1 record isn't" : `${stuck.length} records aren't`} in the database yet
-        </p>
-        <p className="mt-0.5 text-xs text-muted-foreground">Kept safely on this device. {stuck[0].error}</p>
-        <button onClick={() => void flushOutbox(true)} className="mt-1.5 text-xs font-medium text-brand hover:underline">
-          Try again
-        </button>
-      </div>
+      {stuck.length > 0 && (
+        <div className="flex items-start gap-3">
+          <CloudOff className="mt-0.5 size-4 shrink-0 text-warning" />
+          <div>
+            <p className="font-medium">
+              {stuck.length === 1 ? "1 change is" : `${stuck.length} changes are`} waiting to be sent
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Kept safely on this device{reachable ? "" : " and sent when the connection returns"}. {stuck[0].error}
+            </p>
+            <button onClick={() => void cycle()} className="mt-1.5 text-xs font-medium text-brand hover:underline">
+              Try now
+            </button>
+          </div>
+        </div>
+      )}
+
+      {others.length > 0 && (
+        <div className="flex items-start gap-3">
+          <CloudOff className="mt-0.5 size-4 shrink-0 text-warning" />
+          <p>
+            <span className="font-medium">
+              {others.length === 1 ? "1 change" : `${others.length} changes`} by {others[0].userName ?? "another user"}
+            </span>{" "}
+            <span className="text-muted-foreground">will be sent when they next sign in on this device.</span>
+          </p>
+        </div>
+      )}
+
+      {refused.map((i) => (
+        <div key={i.id} className="flex items-start gap-3">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
+          <div>
+            <p className="font-medium">
+              {LABEL[i.type]} not accepted{typeof i.payload.name === "string" ? `: ${i.payload.name}` : ""}
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">{i.error}</p>
+            <div className="mt-1.5 flex gap-3 text-xs font-medium">
+              <button onClick={() => void flushQueue(true)} className="text-brand hover:underline">Try again</button>
+              {i.type.startsWith("product.") && (
+                <button onClick={() => discard(i.id)} className="text-muted-foreground hover:text-foreground">Discard</button>
+              )}
+            </div>
+          </div>
+        </div>
+      ))}
+
+      {notices.length > 0 && (
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+          <div className="min-w-0 flex-1">
+            <p className="font-medium">Someone else changed this first</p>
+            <ul className="mt-0.5 space-y-0.5 text-xs text-muted-foreground">
+              {notices.map((n, k) => (
+                <li key={k}>
+                  {n.product}: {n.field} is {n.kept}. Your {n.yours} wasn&apos;t applied.
+                </li>
+              ))}
+            </ul>
+          </div>
+          <button onClick={dismissNotices} aria-label="Dismiss" className="rounded p-0.5 text-muted-foreground hover:text-foreground">
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

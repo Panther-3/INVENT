@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { dbFail, fail, requireAny } from "@/lib/api";
-import { asDate, lockOrder, paidOnOrder } from "@/lib/accounts-server";
+import { asDate, lockOrder, paidOnOrder, receiveLines } from "@/lib/accounts-server";
 
 class Refused extends Error {}
 
@@ -11,7 +11,7 @@ const receiveSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), // the receiving user's own date
 });
 
-/** Mark an order's goods as received. Only the first user to do so gets the go-ahead to stock them in. */
+/** Mark an order's goods as received and put them into stock. Only the first user to do so succeeds. */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAny("suppliers:manage");
   if (auth instanceof NextResponse) return auth;
@@ -24,12 +24,14 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       if (!(await lockOrder(tx, auth.businessId, id))) throw new Refused("That order no longer exists.");
       const current = await tx.purchaseOrder.findUniqueOrThrow({ where: { id } });
       if (current.status === "RECEIVED") throw new Refused(`${current.number} has already been received.`);
-      return tx.purchaseOrder.update({
+      const received = await tx.purchaseOrder.update({
         where: { id },
         data: { status: "RECEIVED", receivedDate: asDate(parsed.data.date), expectedDate: null },
       });
+      await receiveLines(tx, auth, received);
+      return received;
     });
-    return NextResponse.json({ id: order.id, number: order.number, lines: order.lines });
+    return NextResponse.json({ id: order.id, number: order.number });
   } catch (e) {
     if (e instanceof Refused) return fail(409, e.message);
     return dbFail(e);

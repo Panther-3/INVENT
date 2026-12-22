@@ -26,7 +26,7 @@ import { useAuthStore } from "@/store/auth-store";
 import { PurchaseOrderDrawer } from "@/components/suppliers/purchase-order-drawer";
 import { newId } from "@/lib/outbox";
 import { send } from "@/lib/http";
-import { stockIn } from "@/lib/stock";
+import { refreshProducts } from "@/lib/offline/sync";
 import { can } from "@/lib/permissions";
 import { formatDay, toInputValue } from "@/lib/date-range";
 import { formatCurrency, formatNumber, cn, downloadCSV } from "@/lib/utils";
@@ -68,12 +68,8 @@ function OrderActions({ supplierName, order }: { supplierName: string; order: Su
     setBusy("receive");
     setError("");
     try {
-      const res = await send<{ lines: SupplierOrder["lines"] }>("PATCH", `/api/purchase-orders/${order.id}`, {
-        action: "receive",
-        date: toInputValue(new Date()),
-      });
-      // Only the user whose click the server accepted puts the goods into stock.
-      stockIn(res.lines);
+      await send("PATCH", `/api/purchase-orders/${order.id}`, { action: "receive", date: toInputValue(new Date()) });
+      void refreshProducts(); // the server has put the goods into stock
       notify({
         kind: "order",
         title: "Stock received from supplier",

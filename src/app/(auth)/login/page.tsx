@@ -5,34 +5,14 @@ import { useRouter } from "next/navigation";
 import { Boxes, Loader2, Lock, Mail } from "lucide-react";
 import { APP_NAME, COMPANY_NAME } from "@/lib/brand";
 import { Button } from "@/components/ui/button";
-import { useAuthStore } from "@/store/auth-store";
+import { signedIn } from "@/lib/session-client";
 
 export default function LoginPage() {
   const router = useRouter();
-  const setSession = useAuthStore((s) => s.setSession);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Dev convenience: when no database is connected yet, sign in locally so the
-  // app stays usable. Once the DB is live this never runs (the API answers
-  // 200/401 instead of 5xx), so real credentials govern. Remove for production.
-  function devFallback() {
-    try { document.cookie = `bf_token=dev-session; path=/; max-age=${60 * 60 * 24 * 7}`; } catch {}
-    setSession(
-      {
-        id: "dev-owner",
-        name: "Owner",
-        email: email || "owner@canadasventures.com",
-        role: "BUSINESS_OWNER",
-        businessId: "dev-business",
-        businessName: "Canada's Ventures",
-      },
-      "dev-session"
-    );
-    router.replace("/dashboard");
-  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -44,22 +24,15 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
+      const data = await res.json().catch(() => null);
       if (res.ok) {
-        const data = await res.json();
-        setSession(data.user, data.token);
+        signedIn(data.user);
         router.replace("/dashboard");
         return;
       }
-      if (res.status >= 500) {
-        // Backend/database not ready — fall back to a local session.
-        devFallback();
-        return;
-      }
-      const data = await res.json().catch(() => null);
-      setError(data?.error ?? "Invalid email or password.");
+      setError(data?.error ?? `Sign-in failed (error ${res.status}).`);
     } catch {
-      // Can't reach the server at all (offline dev) — fall back locally.
-      devFallback();
+      setError("Can't reach the server. Check that it's running and try again.");
     } finally {
       setLoading(false);
     }

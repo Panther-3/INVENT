@@ -4,6 +4,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@/store/auth-store";
 import type { DateRange } from "@/lib/date-range";
 import type { FinanceData } from "@/lib/finance";
+import { getJson } from "@/lib/http";
 
 /** A sale as stored in the database (GET /api/sales). */
 export interface DbSale {
@@ -17,18 +18,6 @@ export interface DbSale {
   total: number;
   itemCount: number;
   lines: { name: string; quantity: number; unitPrice: number }[];
-}
-
-async function getJson<T>(url: string): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(url, { cache: "no-store" });
-  } catch {
-    throw new Error("Can't reach the server.");
-  }
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(data?.error ?? `Server error ${res.status}.`);
-  return data;
 }
 
 function useRangeQuery<T>(key: "finance" | "sales", range: DateRange, enabled: boolean) {

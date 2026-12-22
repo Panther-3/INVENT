@@ -167,7 +167,6 @@ type DraftLine = ReturnLine;
 
 function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const products = useProductsStore((s) => s.products);
-  const adjustStock = useProductsStore((s) => s.adjustStock);
   const recordReturn = useReturnsStore((s) => s.recordReturn);
   const notify = useNotificationsStore((s) => s.add);
   const cashier = useAuthStore((s) => s.user?.name ?? "Cashier");
@@ -200,7 +199,7 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
   }
 
   function submit() {
-    const returned = lines.filter((l) => l.quantity > 0);
+    const returned = lines.map((l) => ({ ...l, quantity: Math.floor(l.quantity) })).filter((l) => l.quantity > 0);
     if (returned.length === 0) return;
     const record = recordReturn({
       reference: reference.trim() || undefined,
@@ -209,13 +208,15 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
       cashier,
       lines: returned.map((l) => ({ ...l })),
     });
-    saveRecord("/api/returns", {
+    // Resellable items go back into stock when this is applied.
+    void saveRecord("return", {
       reference: reference.trim() || undefined,
       customerName: customer.trim() || undefined,
       method,
       items: returned.map((l) => {
         const product = products.find((p) => p.id === l.productId);
         return {
+          productId: product?.id,
           sku: product?.sku ?? l.productId,
           name: l.name,
           quantity: l.quantity,
@@ -226,8 +227,6 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
         };
       }),
     });
-    // Put resellable items back into stock.
-    returned.forEach((l) => { if (l.restock) adjustStock(l.productId, l.quantity); });
     notify({
       kind: "return",
       title: "Return processed",

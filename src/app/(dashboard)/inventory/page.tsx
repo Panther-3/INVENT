@@ -7,6 +7,11 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useProductsStore } from "@/store/products-store";
 import { ProductFormDrawer } from "@/components/inventory/add-product-drawer";
+import { DeviceStockImport } from "@/components/inventory/device-stock-import";
+import { ProductsLoading } from "@/components/inventory/products-loading";
+import { useAuthStore } from "@/store/auth-store";
+import { can } from "@/lib/permissions";
+import { record } from "@/lib/offline/sync";
 import { formatCurrency, formatNumber, downloadCSV } from "@/lib/utils";
 import type { Product } from "@/types";
 
@@ -22,7 +27,8 @@ function statusOf(p: Product): "catalogue" | "in" | "low" | "out" {
 
 export default function InventoryPage() {
   const products = useProductsStore((s) => s.products);
-  const removeProduct = useProductsStore((s) => s.removeProduct);
+  const loaded = useProductsStore((s) => s.loaded);
+  const canManage = useAuthStore((s) => can(s.user?.role, "inventory:manage"));
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
   const [status, setStatus] = useState<StatusFilter>("all");
@@ -60,7 +66,9 @@ export default function InventoryPage() {
     setFormOpen(true);
   }
   function del(p: Product) {
-    if (confirm(`Delete "${p.name}" (${p.sku})? This can't be undone.`)) removeProduct(p.id);
+    if (confirm(`Delete "${p.name}" (${p.sku}) for everyone? Past sales of it are kept.`)) {
+      void record("product.delete", { productId: p.id, sku: p.sku, name: p.name });
+    }
   }
 
   function exportCsv() {
@@ -73,6 +81,8 @@ export default function InventoryPage() {
       ])
     );
   }
+
+  if (!loaded) return <ProductsLoading />;
 
   return (
     <div className="space-y-6">
@@ -87,11 +97,15 @@ export default function InventoryPage() {
           <Button variant="outline" size="sm" onClick={exportCsv}>
             <Download className="size-4" /> Export
           </Button>
-          <Button size="sm" onClick={openAdd}>
-            <Plus className="size-4" /> Add product
-          </Button>
+          {canManage && (
+            <Button size="sm" onClick={openAdd}>
+              <Plus className="size-4" /> Add product
+            </Button>
+          )}
         </div>
       </div>
+
+      {canManage && <DeviceStockImport />}
 
       {unpriced > 0 && (
         <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning">
@@ -150,7 +164,7 @@ export default function InventoryPage() {
                 <th className="text-right">Price</th>
                 <th className="text-right">In stock</th>
                 <th>Status</th>
-                <th className="text-right">Actions</th>
+                {canManage && <th className="text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="[&>tr>td]:whitespace-nowrap [&>tr>td]:border-b [&>tr>td]:border-border/50 [&>tr>td]:px-4 [&>tr>td]:py-2.5">
@@ -184,7 +198,7 @@ export default function InventoryPage() {
                         </Badge>
                       )}
                     </td>
-                    <td>
+                    {canManage && <td>
                       <div className="flex items-center justify-end gap-1">
                         <button
                           onClick={() => openEdit(p)}
@@ -201,13 +215,13 @@ export default function InventoryPage() {
                           <Trash2 className="size-4" />
                         </button>
                       </div>
-                    </td>
+                    </td>}
                   </tr>
                 );
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={12} className="px-5 py-12 text-center text-muted-foreground">
+                  <td colSpan={canManage ? 12 : 11} className="px-5 py-12 text-center text-muted-foreground">
                     No products match your filters.
                   </td>
                 </tr>

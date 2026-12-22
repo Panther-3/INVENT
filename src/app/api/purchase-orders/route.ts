@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { dbFail, fail, requireAny, round2 } from "@/lib/api";
-import { asDate } from "@/lib/accounts-server";
+import { asDate, receiveLines } from "@/lib/accounts-server";
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Dates must be YYYY-MM-DD.");
 
@@ -19,7 +19,7 @@ const schema = z.object({
       z.object({
         productId: z.string().max(64).optional(),
         name: z.string().trim().min(1).max(200),
-        quantity: z.number().positive("Every quantity must be above 0."),
+        quantity: z.number().int("Quantities must be whole numbers.").positive("Every quantity must be above 0."),
         unitCost: z.number().min(0, "Unit costs can't be negative."),
       })
     )
@@ -79,6 +79,7 @@ export async function POST(req: Request) {
           createdById: auth.sub,
         },
       });
+      if (o.received) await receiveLines(tx, auth, created);
       if (paid > 0) {
         await tx.accountPayment.create({
           data: {

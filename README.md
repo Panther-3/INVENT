@@ -1,6 +1,6 @@
 # Canada's Ventures ERP
 
-The ERP for Canada's Ventures (Ketan BU Junction): inventory, point of sale, customers, suppliers, documents and finance. Built with Next.js 15 (App Router), TypeScript, Tailwind, Prisma, and Dexie.
+The ERP for Canada's Ventures (Ketan BU Junction): inventory, point of sale, customers, suppliers, documents and finance. Built with Next.js 15 (App Router), TypeScript, Tailwind and Prisma.
 
 This is a **runnable foundation**, not a finished product. The shell, navigation, auth flow, dashboard, inventory table, and POS all work out of the box on **sample data** so you can see and feel the app before connecting a database. From here you build each module against the real backend.
 
@@ -59,7 +59,7 @@ src/
 │   │   ├── layout.tsx       # sidebar + topbar + auth guard
 │   │   ├── dashboard/  inventory/  pos/
 │   │   └── customers/ suppliers/ finance/ reports/ settings/
-│   ├── api/                 # route handlers (health, auth/login)
+│   ├── api/                 # route handlers (sync, products, auth, …)
 │   ├── layout.tsx  globals.css  page.tsx
 ├── components/
 │   ├── ui/                  # button, card, input, badge (shadcn-style)
@@ -68,7 +68,8 @@ src/
 │   └── auth/                # client auth guard
 ├── lib/
 │   ├── prisma.ts  auth.ts  utils.ts  mock-data.ts
-│   └── offline/             # Dexie db + sync engine
+│   ├── sync.ts  sync-server.ts   # shared sync types; server-side rules
+│   └── offline/             # queue of waiting changes + sync engine
 ├── store/                   # zustand (auth, ui)
 ├── hooks/                   # use-online
 └── types/
@@ -79,11 +80,15 @@ prisma/schema.prisma         # all ERP tables
 
 ## Important: read before going to production
 
-This starter makes three things deliberately simple. Treat them as design decisions you still owe, not finished features:
+How the two riskiest parts work, and one thing still owed:
 
-1. **The offline sync engine is a stub.** `src/lib/offline/sync.ts` uses a naive queue-and-flush. For an ERP touching money and stock, **last-write-wins is dangerous** — two offline devices selling the same item will overwrite each other's counts. Before production, design a real conflict strategy (e.g. server-authoritative stock deltas rather than absolute values, per-entity merge rules, and a `/api/sync` endpoint that validates each operation).
+1. **Offline sync: the server owns the stock.** Devices never send a stock total. Each change ("sold 2", "counted 12, was 10") is saved on the device with its own id, then sent to `/api/sync`, which checks the user's permission and the data, and applies it **exactly once** together with a line in `InventoryMovement`. Rules (`src/lib/sync-server.ts`):
+   - Sales always count, because they already happened. Selling the same last item on two offline devices keeps both sales, takes stock below zero, and alerts everyone to count the shelf.
+   - Stock counts travel as the difference, so sales made meanwhile still count.
+   - Product edits merge field by field. If two people change the same field, the first to reach the server stays and the other is told.
+   - Customer and supplier payments need a connection, so the same debt can't be collected twice.
 
-2. **Auth is client-persisted for the demo.** The demo session lives in `localStorage`. The real path issues a JWT in an httpOnly cookie (see `api/auth/login`). For production, gate routes with middleware that verifies the cookie server-side, and stop trusting the client store as the source of truth.
+2. **Login: the server decides, on every request.** The login is a signed httpOnly cookie. `src/middleware.ts` verifies it before sending any page, and every API route reads the user's current record (active, role, session version) through `requireAny` / `requireUser`. New API routes must call one of these. `localStorage` only holds a name and role for display. `JWT_SECRET` (32+ characters) is required; there is no default.
 
 3. **Financial statements need real accounting.** A correct Balance Sheet and Cash Flow Statement require **double-entry bookkeeping**, not summing transactions. Decide how deep you want to go before building the Finance module.
 
@@ -93,4 +98,4 @@ Other integration points that need third-party providers (and credentials): Mobi
 
 ## Stack
 
-Next.js 15 · React 19 · TypeScript · Tailwind CSS · Prisma · PostgreSQL · Dexie (IndexedDB) · TanStack Query · Zustand · Recharts · Lucide.
+Next.js 15 · React 19 · TypeScript · Tailwind CSS · Prisma · PostgreSQL · TanStack Query · Zustand · Recharts · Lucide.

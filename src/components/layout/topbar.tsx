@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Menu, Search, LogOut, ShoppingCart } from "lucide-react";
 import { SyncIndicator } from "./sync-indicator";
@@ -9,11 +10,13 @@ import { useUIStore } from "@/store/ui-store";
 import { useCartStore } from "@/store/cart-store";
 import { isSalesperson } from "@/lib/roles";
 import { Button } from "@/components/ui/button";
+import { queueItems } from "@/lib/offline/queue";
+import { flushQueue } from "@/lib/offline/sync";
+import { signOut } from "@/lib/session-client";
 
 export function Topbar() {
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
-  const signOut = useAuthStore((s) => s.signOut);
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
   const toggleCart = useUIStore((s) => s.toggleCart);
   const cartCount = useCartStore((s) => s.lines.reduce((n, l) => n + l.quantity, 0));
@@ -23,8 +26,24 @@ export function Topbar() {
     ? user.name.split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase()
     : "?";
 
-  function handleSignOut() {
-    signOut();
+  const [leaving, setLeaving] = useState(false);
+
+  async function handleSignOut() {
+    setLeaving(true);
+    const mine = () => queueItems().filter((i) => i.userId === user?.id).length;
+    if (mine() > 0) await flushQueue();
+    const left = mine();
+    if (
+      left > 0 &&
+      !confirm(
+        `${left} ${left === 1 ? "change hasn't" : "changes haven't"} reached the server yet. ` +
+          "They stay on this device and are sent when you sign in here again.\n\nSign out anyway?"
+      )
+    ) {
+      setLeaving(false);
+      return;
+    }
+    await signOut();
     router.replace("/login");
   }
 
@@ -76,7 +95,7 @@ export function Topbar() {
           </div>
         </div>
 
-        <Button variant="ghost" size="icon" onClick={handleSignOut} aria-label="Sign out">
+        <Button variant="ghost" size="icon" onClick={handleSignOut} disabled={leaving} aria-label="Sign out">
           <LogOut className="size-[18px]" />
         </Button>
       </div>

@@ -57,16 +57,20 @@ export function CartDrawer() {
   const shortfall = receivedNum < total;
   const canCharge = lines.length > 0 && !unpriced && !shortfall;
 
+  // Carts filled before products had database ids refer to them by SKU.
+  const productOf = (id: string) => products.find((p) => p.id === id) ?? products.find((p) => p.sku === id);
+
   function checkout() {
     const number = receiptNumber();
     // Saved to the database (and retried if it can't be reached right now).
-    record("/api/sales", {
+    void record("sale", {
       reference: number,
       method,
       tax: Math.round(tax * 100) / 100,
       items: lines.map((l) => {
-        const product = products.find((p) => p.id === l.productId);
+        const product = productOf(l.productId);
         return {
+          productId: product?.id,
           sku: product?.sku ?? l.productId,
           name: l.name,
           unitPrice: l.unitPrice,
@@ -265,8 +269,15 @@ export function CartDrawer() {
                   </div>
                 </div>
 
-                <div className="mt-1.5 text-right text-sm font-medium tabular-nums">
-                  {formatCurrency(l.unitPrice * l.quantity)}
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <span className="text-xs text-warning">
+                    {(() => {
+                      const p = productOf(l.productId);
+                      if (!p || p.quantity >= l.quantity) return null;
+                      return p.quantity > 0 ? `Only ${p.quantity} in stock` : "None in stock";
+                    })()}
+                  </span>
+                  <span className="text-sm font-medium tabular-nums">{formatCurrency(l.unitPrice * l.quantity)}</span>
                 </div>
               </li>
             ))}

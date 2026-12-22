@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { getAuth, canManageUsers } from "@/lib/session";
+import { requireUser } from "@/lib/api";
+import { canManageUsers } from "@/lib/session";
 
 const select = {
   id: true, name: true, logoUrl: true, address: true,
@@ -9,8 +10,8 @@ const select = {
 } as const;
 
 export async function GET() {
-  const auth = await getAuth();
-  if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
   const business = await prisma.business.findUnique({ where: { id: auth.businessId }, select });
   if (!business) return NextResponse.json({ error: "Business not found" }, { status: 404 });
   return NextResponse.json({ business });
@@ -27,8 +28,8 @@ const patchSchema = z.object({
 });
 
 export async function PATCH(req: Request) {
-  const auth = await getAuth();
-  if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth = await requireUser();
+  if (auth instanceof NextResponse) return auth;
   if (!canManageUsers(auth.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const parsed = patchSchema.safeParse(await req.json().catch(() => null));

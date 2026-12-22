@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import { Drawer } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
-import { useProductsStore } from "@/store/products-store";
+import { newId } from "@/lib/offline/queue";
+import { record } from "@/lib/offline/sync";
+import { PRODUCT_FIELDS, type FieldValue, type ProductField } from "@/lib/sync";
 import { useNotificationsStore } from "@/store/notifications-store";
 import type { Product } from "@/types";
 
@@ -37,13 +39,12 @@ export function ProductFormDrawer({
   categories: string[];
   product?: Product | null;
 }) {
-  const addProduct = useProductsStore((s) => s.addProduct);
-  const updateProduct = useProductsStore((s) => s.updateProduct);
   const notify = useNotificationsStore((s) => s.add);
   const isEdit = !!product;
 
   const [form, setForm] = useState(BLANK);
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
   // Prefill when opening for edit; reset when opening for add.
   useEffect(() => {
@@ -72,11 +73,14 @@ export function ProductFormDrawer({
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
 
-  function submit() {
+  async function submit() {
+    if (saving) return;
     if (!form.name.trim()) return setError("Product name is required.");
     if (!form.category.trim()) return setError("Category is required.");
     const sellingPrice = Number(form.sellingPrice || 0);
     if (sellingPrice <= 0) return setError("Enter a selling price greater than 0.");
+    if (!Number.isInteger(Number(form.quantity || 0))) return setError("Quantity must be a whole number.");
+    if (!Number.isInteger(Number(form.reorderLevel || 0))) return setError("The reorder level must be a whole number.");
 
     const common = {
       name: form.name.trim(),
@@ -90,13 +94,37 @@ export function ProductFormDrawer({
       costPrice: Number(form.costPrice || 0),
       sellingPrice,
       quantity: Number(form.quantity || 0),
-      reorderLevel: Number(form.reorderLevel || 12),
+      reorderLevel: form.reorderLevel.trim() === "" ? 12 : Number(form.reorderLevel),
     };
 
+    setError("");
     if (isEdit && product) {
-      updateProduct(product.id, { ...common, sku: common.sku || product.sku, priced: sellingPrice > 0, stockKnown: true });
+      // Send only what was changed, with what it was before, so edits other people
+      // made to the rest of this product are never undone. Stock goes as the
+      // difference, so sales made meanwhile still count.
+      const { quantity, ...fields } = { ...common, sku: common.sku || product.sku };
+      const changes: Partial<Record<ProductField, { from: FieldValue; to: FieldValue }>> = {};
+      for (const key of Object.keys(PRODUCT_FIELDS) as ProductField[]) {
+        const from = (product[key] ?? null) as FieldValue;
+        const to = fields[key] as FieldValue;
+        if ((from ?? "") !== (to ?? "")) changes[key] = { from, to };
+      }
+      const delta = quantity - product.quantity;
+      if (Object.keys(changes).length === 0 && delta === 0) return onClose();
+      setSaving(true);
+      const result = await record(
+        "product.update",
+        { productId: product.id, sku: product.sku, changes, ...(delta ? { stock: { delta, counted: quantity } } : {}) },
+        { keepRejected: false }
+      );
+      setSaving(false);
+      if (result.status === "rejected") return setError(result.error);
     } else {
-      addProduct({ ...common, department: null, source: "Manual entry" });
+      setSaving(true);
+      const sku = common.sku || `NEW-${newId().slice(0, 6).toUpperCase()}`;
+      const result = await record("product.create", { ...common, sku, source: "Manual entry" }, { keepRejected: false });
+      setSaving(false);
+      if (result.status === "rejected") return setError(result.error);
       notify({
         kind: "product",
         title: "Product added",
@@ -118,7 +146,7 @@ export function ProductFormDrawer({
           {error && <p className="text-xs text-destructive">{error}</p>}
           <div className="flex gap-2">
             <Button variant="outline" className="flex-1" onClick={onClose}>Cancel</Button>
-            <Button className="flex-1" onClick={submit}>{isEdit ? "Save changes" : "Save product"}</Button>
+            <Button className="flex-1" onClick={submit} disabled={saving}>{saving ? "Saving…" : isEdit ? "Save changes" : "Save product"}</Button>
           </div>
         </div>
       }
@@ -168,8 +196,8 @@ export function ProductFormDrawer({
         </div>
 
         <div className="grid grid-cols-3 gap-3">
-          <Field label="Quantity">
-            <input type="number" min={0} className={inputCls} value={form.quantity} onChange={set("quantity")} placeholder="0" />
+          <Field label={isEdit ? "Quantity counted" : "Quantity"}>
+            <input type="number" min={0} step="1" className={inputCls} value={form.quantity} onChange={set("quantity")} placeholder="0" />
           </Field>
           <Field label="Reorder at">
             <input type="number" min={0} className={inputCls} value={form.reorderLevel} onChange={set("reorderLevel")} />

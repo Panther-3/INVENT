@@ -1,4 +1,4 @@
-// BusinessFlow ERP — Prisma schema
+// Canada's Ventures ERP — Prisma schema
 // Run `npx prisma generate` then `npx prisma db push` (or migrate) once DATABASE_URL is set.
 
 generator client {
@@ -81,6 +81,7 @@ model Business {
   accountPayments AccountPayment[]
   purchaseOrders PurchaseOrder[]
   documents   Document[]
+  syncOperations SyncOperation[]
   notifications Notification[]
   auditLogs   AuditLog[]
 }
@@ -94,6 +95,8 @@ model User {
   passwordHash String
   role         Role     @default(CASHIER)
   isActive     Boolean  @default(true)
+  // Raised to end every session of this user (password reset, deactivation).
+  sessionVersion Int    @default(0)
   lastLoginAt  DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -167,8 +170,10 @@ model InventoryMovement {
   productId  String
   product    Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
   type       MovementType
-  quantity   Int
+  quantity   Int          // the change: negative when stock goes out
   note       String?
+  userId     String?
+  operationId String?     // the synced operation that caused it
   createdAt  DateTime     @default(now())
 
   @@index([productId])
@@ -437,6 +442,22 @@ model AuditLog {
 }
 
 // Mirror of the client-side offline queue, for server-side audit of synced ops.
+// Every change a device has synced, stored once under the id the device gave it.
+// Sending the same change again finds this row and does nothing.
+model SyncOperation {
+  id         String   @id
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  userId     String
+  type       String
+  recordedAt DateTime // when it happened on the device
+  appliedAt  DateTime @default(now())
+  result     Json     @default("{}")
+
+  @@index([businessId, appliedAt])
+}
+
+// Not used any more (replaced by SyncOperation). Kept so existing databases still match.
 model SyncQueue {
   id         String    @id @default(cuid())
   clientId   String    @unique
