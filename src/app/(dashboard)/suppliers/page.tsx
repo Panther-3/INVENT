@@ -344,6 +344,7 @@ const BLANK_SUPPLIER = { name: "", contactName: "", phone: "", email: "", addres
 function SupplierFormDrawer({ open, onClose, supplier }: { open: boolean; onClose: () => void; supplier?: Supplier | null }) {
   const addSupplier = useSuppliersStore((s) => s.addSupplier);
   const updateSupplier = useSuppliersStore((s) => s.updateSupplier);
+  const notifyAdd = useNotificationsStore((s) => s.add);
   const isEdit = !!supplier;
 
   const [form, setForm] = useState(BLANK_SUPPLIER);
@@ -372,7 +373,10 @@ function SupplierFormDrawer({ open, onClose, supplier }: { open: boolean; onClos
       rating: Number(form.rating || 0), onTimePct: Number(form.onTimePct || 0),
     };
     if (isEdit && supplier) updateSupplier(supplier.id, base);
-    else addSupplier(base);
+    else {
+      addSupplier(base);
+      notifyAdd({ kind: "supplier", title: "Supplier added", body: base.name, href: "/suppliers" });
+    }
     onClose();
   }
 

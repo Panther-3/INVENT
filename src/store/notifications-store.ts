@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { pushNotification } from "@/lib/notify";
 
 export type NotificationKind =
   | "sale"
@@ -11,6 +12,8 @@ export type NotificationKind =
   | "expense"
   | "stock"
   | "customer"
+  | "supplier"
+  | "product"
   | "document"
   | "system";
 
@@ -48,13 +51,19 @@ export const useNotificationsStore = create<NotificationsState>()(
   persist(
     (set) => ({
       items: SEED,
-      add: (n) =>
+      add: (n) => {
+        // Broadcast to every user of the business via the shared (DB) feed.
+        // Fire-and-forget; the local item below is the offline/no-DB fallback.
+        if (typeof window !== "undefined") {
+          void pushNotification(n.kind, n.title, n.body, n.href);
+        }
         set((s) => ({
           items: [
             { ...n, id: n.id ?? `n${Date.now()}`, createdAt: new Date().toISOString(), read: n.read ?? false },
             ...s.items,
           ].slice(0, 50), // keep the log bounded
-        })),
+        }));
+      },
       markRead: (id) => set((s) => ({ items: s.items.map((x) => (x.id === id ? { ...x, read: true } : x)) })),
       markAllRead: () => set((s) => ({ items: s.items.map((x) => ({ ...x, read: true })) })),
       remove: (id) => set((s) => ({ items: s.items.filter((x) => x.id !== id) })),

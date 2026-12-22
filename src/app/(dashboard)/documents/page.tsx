@@ -21,6 +21,7 @@ import {
   type DocumentCategory,
 } from "@/store/documents-store";
 import { useAuthStore } from "@/store/auth-store";
+import { useNotificationsStore } from "@/store/notifications-store";
 import { canManageDocuments } from "@/lib/roles";
 import { formatBytes, cn } from "@/lib/utils";
 
@@ -39,6 +40,7 @@ const EXT_TONE: Record<string, string> = {
 export default function DocumentsPage() {
   const role = useAuthStore((s) => s.user?.role);
   const uploader = useAuthStore((s) => s.user?.name ?? "Unknown");
+  const notifyAdd = useNotificationsStore((s) => s.add);
   const canManage = canManageDocuments(role);
 
   const { files, addFiles, remove } = useDocumentsStore();
@@ -71,7 +73,15 @@ export default function DocumentsPage() {
 
   function onUpload(e: React.ChangeEvent<HTMLInputElement>) {
     if (!e.target.files?.length) return;
+    const count = e.target.files.length;
+    const firstName = e.target.files[0].name;
     addFiles(e.target.files, folder === "All" ? "Other" : folder, uploader);
+    notifyAdd({
+      kind: "document",
+      title: count > 1 ? `${count} documents uploaded` : "Document uploaded",
+      body: count > 1 ? `${firstName} and ${count - 1} more` : firstName,
+      href: "/documents",
+    });
     e.target.value = "";
   }
 

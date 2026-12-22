@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Menu, PanelLeft, Search, LogOut, ShoppingCart } from "lucide-react";
+import { Menu, Search, LogOut, ShoppingCart } from "lucide-react";
 import { SyncIndicator } from "./sync-indicator";
 import { NotificationCenter } from "./notification-center";
 import { useAuthStore } from "@/store/auth-store";
@@ -15,7 +15,6 @@ export function Topbar() {
   const user = useAuthStore((s) => s.user);
   const signOut = useAuthStore((s) => s.signOut);
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
-  const toggleSidebarCollapsed = useUIStore((s) => s.toggleSidebarCollapsed);
   const toggleCart = useUIStore((s) => s.toggleCart);
   const cartCount = useCartStore((s) => s.lines.reduce((n, l) => n + l.quantity, 0));
   const showCart = isSalesperson(user?.role);
@@ -37,13 +36,6 @@ export function Topbar() {
         aria-label="Open menu"
       >
         <Menu className="size-5" />
-      </button>
-      <button
-        onClick={toggleSidebarCollapsed}
-        className="hidden rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground lg:inline-flex"
-        aria-label="Collapse sidebar"
-      >
-        <PanelLeft className="size-5" />
       </button>
 
       <div className="relative hidden max-w-md flex-1 sm:block">

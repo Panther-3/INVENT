@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Drawer } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
 import { useProductsStore } from "@/store/products-store";
+import { useNotificationsStore } from "@/store/notifications-store";
 import type { Product } from "@/types";
 
 function Field({ label, children, required }: { label: string; children: React.ReactNode; required?: boolean }) {
@@ -38,6 +39,7 @@ export function ProductFormDrawer({
 }) {
   const addProduct = useProductsStore((s) => s.addProduct);
   const updateProduct = useProductsStore((s) => s.updateProduct);
+  const notify = useNotificationsStore((s) => s.add);
   const isEdit = !!product;
 
   const [form, setForm] = useState(BLANK);
@@ -95,6 +97,12 @@ export function ProductFormDrawer({
       updateProduct(product.id, { ...common, sku: common.sku || product.sku, priced: sellingPrice > 0, stockKnown: true });
     } else {
       addProduct({ ...common, department: null, source: "Manual entry" });
+      notify({
+        kind: "product",
+        title: "Product added",
+        body: `${common.name}${common.quantity ? ` · ${common.quantity} in stock` : ""}`,
+        href: "/inventory",
+      });
     }
     onClose();
   }

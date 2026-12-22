@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Bell, ShoppingCart, Wallet, ClipboardList, AlertTriangle,
-  UserPlus, FileText, Info, Check, X, CheckCheck, Receipt, Undo2
+  UserPlus, FileText, Info, Check, X, CheckCheck, Receipt, Undo2, Package, Truck
 } from "lucide-react";
 import { useNotificationsStore, type NotificationKind } from "@/store/notifications-store";
 import { useProductsStore } from "@/store/products-store";
@@ -20,9 +20,45 @@ const KIND_STYLE: Record<NotificationKind, { icon: typeof Bell; tone: string }> 
   expense: { icon: Receipt, tone: "bg-destructive/10 text-destructive" },
   stock: { icon: AlertTriangle, tone: "bg-warning/10 text-warning" },
   customer: { icon: UserPlus, tone: "bg-brand/10 text-brand" },
+  supplier: { icon: Truck, tone: "bg-brand/10 text-brand" },
+  product: { icon: Package, tone: "bg-brand/10 text-brand" },
   document: { icon: FileText, tone: "bg-muted text-muted-foreground" },
   system: { icon: Info, tone: "bg-muted text-muted-foreground" },
 };
+
+// Fallback destination per kind when a notification carries no explicit href.
+const KIND_HREF: Partial<Record<NotificationKind, string>> = {
+  sale: "/pos",
+  return: "/returns",
+  payment: "/customers",
+  order: "/suppliers",
+  expense: "/finance",
+  stock: "/inventory",
+  customer: "/customers",
+  supplier: "/suppliers",
+  product: "/inventory",
+  document: "/documents",
+};
+
+// Per-user view state for the shared (server) feed, kept on this device only.
+const READ_KEY = "bf-notif-read";
+const DISMISS_KEY = "bf-notif-dismissed";
+
+function loadIdSet(key: string): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    return new Set<string>(JSON.parse(localStorage.getItem(key) || "[]"));
+  } catch {
+    return new Set();
+  }
+}
+function saveIdSet(key: string, set: Set<string>) {
+  try {
+    localStorage.setItem(key, JSON.stringify([...set]));
+  } catch {
+    /* ignore quota/availability errors */
+  }
+}
 
 function timeAgo(iso: string) {
   const s = Math.max(1, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
@@ -35,15 +71,155 @@ function timeAgo(iso: string) {
   return d === 1 ? "yesterday" : `${d}d ago`;
 }
 
+type ServerNotification = {
+  id: string;
+  type: string;
+  title: string;
+  body: string | null;
+  href: string | null;
+  createdAt: string;
+};
+
+type UiNotification = {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body?: string;
+  href?: string;
+  createdAt: string;
+  read: boolean;
+};
+
+const kindOf = (type: string): NotificationKind =>
+  type in KIND_STYLE ? (type as NotificationKind) : "system";
+
 export function NotificationCenter() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
-  const items = useNotificationsStore((s) => s.items);
-  const markRead = useNotificationsStore((s) => s.markRead);
-  const markAllRead = useNotificationsStore((s) => s.markAllRead);
-  const remove = useNotificationsStore((s) => s.remove);
-  const clearAll = useNotificationsStore((s) => s.clearAll);
+  // Local (per-device) store — used only as a fallback when the shared feed
+  // can't be reached (e.g. no database or no signed-in session yet).
+  const localItems = useNotificationsStore((s) => s.items);
+  const localMarkRead = useNotificationsStore((s) => s.markRead);
+  const localMarkAllRead = useNotificationsStore((s) => s.markAllRead);
+  const localRemove = useNotificationsStore((s) => s.remove);
+  const localClearAll = useNotificationsStore((s) => s.clearAll);
+
+  // Shared feed pulled from the server. null => fall back to the local store.
+  const [serverItems, setServerItems] = useState<ServerNotification[] | null>(null);
+  const [readIds, setReadIds] = useState<Set<string>>(new Set());
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setReadIds(loadIdSet(READ_KEY));
+    setDismissedIds(loadIdSet(DISMISS_KEY));
+  }, []);
+
+  const fetchServer = useCallback(async () => {
+    try {
+      const res = await fetch("/api/notifications", { cache: "no-store" });
+      if (!res.ok) {
+        setServerItems(null);
+        return;
+      }
+      const data = await res.json();
+      setServerItems(Array.isArray(data.notifications) ? data.notifications : []);
+    } catch {
+      setServerItems(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchServer();
+    const interval = setInterval(fetchServer, 25_000);
+    const onFocus = () => fetchServer();
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("notifications:refresh", fetchServer);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("notifications:refresh", fetchServer);
+    };
+  }, [fetchServer]);
+
+  const usingServer = serverItems !== null;
+
+  const items: UiNotification[] = usingServer
+    ? serverItems!
+        .filter((n) => !dismissedIds.has(n.id))
+        .map((n) => {
+          const kind = kindOf(n.type);
+          return {
+            id: n.id,
+            kind,
+            title: n.title,
+            body: n.body ?? undefined,
+            href: n.href ?? KIND_HREF[kind],
+            createdAt: n.createdAt,
+            read: readIds.has(n.id),
+          };
+        })
+    : localItems.map((n) => ({
+        id: n.id,
+        kind: n.kind,
+        title: n.title,
+        body: n.body,
+        href: n.href,
+        createdAt: n.createdAt,
+        read: n.read,
+      }));
+
+  const unread = items.filter((n) => !n.read).length;
+
+  const markRead = (id: string) => {
+    if (usingServer) {
+      setReadIds((prev) => {
+        const next = new Set(prev).add(id);
+        saveIdSet(READ_KEY, next);
+        return next;
+      });
+    } else {
+      localMarkRead(id);
+    }
+  };
+
+  const markAllRead = () => {
+    if (usingServer) {
+      setReadIds((prev) => {
+        const next = new Set(prev);
+        items.forEach((n) => next.add(n.id));
+        saveIdSet(READ_KEY, next);
+        return next;
+      });
+    } else {
+      localMarkAllRead();
+    }
+  };
+
+  const dismiss = (id: string) => {
+    if (usingServer) {
+      setDismissedIds((prev) => {
+        const next = new Set(prev).add(id);
+        saveIdSet(DISMISS_KEY, next);
+        return next;
+      });
+    } else {
+      localRemove(id);
+    }
+  };
+
+  const clearAll = () => {
+    if (usingServer) {
+      setDismissedIds((prev) => {
+        const next = new Set(prev);
+        items.forEach((n) => next.add(n.id));
+        saveIdSet(DISMISS_KEY, next);
+        return next;
+      });
+    } else {
+      localClearAll();
+    }
+  };
 
   // Live "needs attention" figures, always current from the data stores.
   const products = useProductsStore((s) => s.products);
@@ -53,8 +229,6 @@ export function NotificationCenter() {
   const lowStock = products.filter((p) => p.stockKnown && p.quantity <= p.reorderLevel).length;
   const owed = customers.reduce((sum, c) => sum + c.creditBalance, 0);
   const payables = suppliers.reduce((sum, s) => sum + s.outstanding, 0);
-
-  const unread = items.filter((n) => !n.read).length;
 
   useEffect(() => {
     if (!open) return;
@@ -162,7 +336,7 @@ export function NotificationCenter() {
                             <Check className="size-3.5" />
                           </button>
                         )}
-                        <button onClick={() => remove(n.id)} className="rounded-md bg-background/80 p-1 text-muted-foreground hover:text-destructive" aria-label="Dismiss">
+                        <button onClick={() => dismiss(n.id)} className="rounded-md bg-background/80 p-1 text-muted-foreground hover:text-destructive" aria-label="Dismiss">
                           <X className="size-3.5" />
                         </button>
                       </div>

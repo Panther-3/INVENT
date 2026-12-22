@@ -52,6 +52,7 @@ export default function CustomersPage() {
   const customers = useCustomersStore((s) => s.customers);
   const payments = useCustomersStore((s) => s.payments);
   const addCustomer = useCustomersStore((s) => s.addCustomer);
+  const notifyAdd = useNotificationsStore((s) => s.add);
 
   const [query, setQuery] = useState("");
   const [segment, setSegment] = useState<Segment>("all");
@@ -81,6 +82,12 @@ export default function CustomersPage() {
       phone: draft.phone.trim(),
       email: draft.email.trim(),
       openingBalance: Number(draft.openingBalance || 0),
+    });
+    notifyAdd({
+      kind: "customer",
+      title: "Customer added",
+      body: draft.name.trim(),
+      href: "/customers",
     });
     setDraft({ name: "", phone: "", email: "", openingBalance: "" });
     setAdding(false);

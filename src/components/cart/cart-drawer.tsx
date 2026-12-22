@@ -57,12 +57,9 @@ export function CartDrawer() {
     clear();
     setReceived("");
     setCartOpen(false);
-    notify({
-      kind: "sale",
-      title: "Sale completed",
-      body: `${formatCurrency(total)} · ${lines.length} item(s) · ${method}`,
-      href: "/pos",
-    });
+    const saleBody = `${formatCurrency(total)} · ${lines.length} item(s) · ${method}`;
+    // notify() records the sale locally and broadcasts it to all users.
+    notify({ kind: "sale", title: "Sale completed", body: saleBody, href: "/pos" });
   }
 
   return (

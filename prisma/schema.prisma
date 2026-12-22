@@ -288,6 +288,7 @@ model Notification {
   type       String
   title      String
   body       String?
+  href       String?
   isRead     Boolean  @default(false)
   createdAt  DateTime @default(now())
 
