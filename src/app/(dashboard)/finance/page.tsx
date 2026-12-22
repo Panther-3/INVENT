@@ -1,47 +1,43 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import {
-  ArrowDownRight,
-  ArrowUpRight,
-  Plus,
-  Download,
-  Info,
-  TrendingUp,
-  X,
-} from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Download, Info, Plus, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs } from "@/components/ui/tabs";
-import { CashflowChart, MarginChart } from "@/components/finance/finance-charts";
+import { CashflowChart, MarginChart, type TrendPoint } from "@/components/finance/finance-charts";
+import { DateRangeFilter } from "@/components/shared/date-range-filter";
+import { QueryState } from "@/components/shared/query-state";
+import { useFinance } from "@/hooks/use-finance";
+import { DEFAULT_FILTER, resolveRange, toInputValue, type DateRange } from "@/lib/date-range";
 import {
-  financialMonthly,
-  expenseBreakdown,
-  monthlyPnl,
-  ledger as seedLedger,
-  type LedgerEntry,
-} from "@/lib/mock-data";
+  EXPENSE_CATEGORIES,
+  formatPct,
+  pnlLines,
+  profit,
+  sumFigures,
+  type FinanceData,
+  type PnlLine,
+} from "@/lib/finance";
+import { record } from "@/lib/outbox";
+import { can } from "@/lib/permissions";
 import { formatCurrency, cn, downloadCSV } from "@/lib/utils";
+import { useAuthStore } from "@/store/auth-store";
 import { useNotificationsStore } from "@/store/notifications-store";
 
 type Tab = "overview" | "transactions" | "pnl";
 
-const EXPENSE_CATEGORIES = [
-  "Restocking",
-  "Rent & utilities",
-  "Salaries & wages",
-  "Transport & logistics",
-  "Marketing",
-  "Miscellaneous",
-];
 const METHODS = ["Cash", "Mobile Money", "Card", "Bank transfer"];
 const selectClass =
   "h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30";
 
 export default function FinancePage() {
   const [tab, setTab] = useState<Tab>("overview");
+  const [filter, setFilter] = useState(DEFAULT_FILTER);
+  const range = useMemo(() => resolveRange(filter), [filter]);
+  const { data, error, refetch, isPlaceholderData } = useFinance(range);
 
   return (
     <div className="space-y-6">
@@ -49,7 +45,7 @@ export default function FinancePage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Finance</h1>
           <p className="text-sm text-muted-foreground">
-            Track income and expenses, monitor cash flow, and review your P&amp;L.
+            Income, expenses and profit from the transactions recorded in the system.
           </p>
         </div>
         <Tabs
@@ -63,86 +59,117 @@ export default function FinancePage() {
         />
       </div>
 
-      {tab === "overview" && <Overview />}
-      {tab === "transactions" && <Transactions />}
-      {tab === "pnl" && <ProfitAndLoss />}
+      <DateRangeFilter value={filter} onChange={setFilter} />
+      <p className="text-sm text-muted-foreground">
+        Showing <span className="font-medium text-foreground">{range.label}</span>
+      </p>
+
+      {error || !data ? (
+        <QueryState error={error} onRetry={() => void refetch()} />
+      ) : (
+        <div className={cn("transition-opacity", isPlaceholderData && "opacity-50")}>
+          {tab === "overview" && <Overview data={data} range={range} />}
+          {tab === "transactions" && <Transactions data={data} range={range} />}
+          {tab === "pnl" && <ProfitAndLoss data={data} range={range} />}
+        </div>
+      )}
     </div>
   );
 }
 
 // --- Overview --------------------------------------------------------------
 
-function Overview() {
-  const current = financialMonthly[financialMonthly.length - 1];
-  const prev = financialMonthly[financialMonthly.length - 2];
+/** Chart points: one per day for up to a month, otherwise one per month. Quiet days show as zero. */
+function buildTrend(data: FinanceData, range: DateRange): TrendPoint[] {
+  const daily = (range.end.getTime() - range.start.getTime()) / 86_400_000 <= 31;
+  const { start } = range;
+  const points: TrendPoint[] = [];
+  for (let i = 0; i < 400; i++) {
+    const at = daily
+      ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
+      : new Date(start.getFullYear(), start.getMonth() + i, 1);
+    if (at > range.end) break;
+    const key = toInputValue(at).slice(0, daily ? 10 : 7);
+    const p = profit(sumFigures(data.days.filter((d) => d.day.startsWith(key))));
+    points.push({
+      label: at.toLocaleDateString("en-GB", daily ? { day: "numeric", month: "short" } : { month: "short", year: "2-digit" }),
+      revenue: p.revenue,
+      expenses: p.expenses,
+      net: p.net,
+      margin: p.netMargin,
+    });
+  }
+  return points;
+}
 
-  const pct = (now: number, before: number) =>
-    before ? Number((((now - before) / before) * 100).toFixed(1)) : 0;
+function Overview({ data, range }: { data: FinanceData; range: DateRange }) {
+  const now = profit(data.current);
+  const before = profit(data.previous);
+  const trend = useMemo(() => buildTrend(data, range), [data, range]);
+  const versus = data.previousDays === 1 ? "vs the day before" : `vs previous ${data.previousDays} days`;
+  const change = (a: number, b: number) => (b > 0 ? ((a - b) / b) * 100 : null);
 
-  const margin = (current.net / current.revenue) * 100;
-  const ytdNet = financialMonthly.reduce((s, m) => s + m.net, 0);
-
-  // Naive forecast: extend the average month-over-month change in net profit.
-  const deltas = financialMonthly.slice(1).map((m, i) => m.net - financialMonthly[i].net);
-  const avgDelta = deltas.reduce((s, d) => s + d, 0) / deltas.length;
-  const forecastNet = Math.round(current.net + avgDelta);
-
-  const maxExpense = Math.max(...expenseBreakdown.map((e) => e.amount));
+  const costs = [
+    { category: "Cost of goods sold", amount: data.current.cogs },
+    ...data.expensesByCategory,
+  ].filter((e) => e.amount > 0);
+  const maxCost = Math.max(...costs.map((e) => e.amount), 1);
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <KpiCard label="Revenue (Jun)" value={formatCurrency(current.revenue)} delta={pct(current.revenue, prev.revenue)} />
-        <KpiCard label="Expenses (Jun)" value={formatCurrency(current.expenses)} delta={pct(current.expenses, prev.expenses)} invert />
-        <KpiCard label="Net profit (Jun)" value={formatCurrency(current.net)} delta={pct(current.net, prev.net)} tone="success" />
-        <KpiCard label="Net margin" value={`${margin.toFixed(1)}%`} sub={`YTD net ${formatCurrency(ytdNet)}`} />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiCard label="Revenue" value={formatCurrency(now.revenue)} delta={change(now.revenue, before.revenue)} versus={versus} />
+        <KpiCard label="Expenses" value={formatCurrency(now.expenses)} delta={change(now.expenses, before.expenses)} versus={versus} invert />
+        <KpiCard
+          label="Net profit"
+          value={formatCurrency(now.net)}
+          delta={change(now.net, before.net)}
+          versus={versus}
+          tone={now.net < 0 ? "destructive" : "success"}
+        />
+        <KpiCard label="Net margin" value={formatPct(now.netMargin)} sub={`Gross margin ${formatPct(now.grossMargin)}`} />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle>Cash flow — revenue vs expenses</CardTitle>
+            <CardTitle>Revenue vs expenses</CardTitle>
           </CardHeader>
           <CardContent>
-            <CashflowChart />
+            <CashflowChart data={trend} />
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle>Profit margin</CardTitle>
+            <CardTitle>Net profit margin</CardTitle>
           </CardHeader>
           <CardContent>
-            <MarginChart />
-            <div className="mt-3 rounded-lg border border-dashed border-border bg-muted/30 p-3">
-              <p className="text-xs text-muted-foreground">Projected net — next month (naive trend)</p>
-              <p className="mt-0.5 text-xl font-semibold tabular-nums text-brand">
-                {formatCurrency(forecastNet)}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Simple extrapolation of recent change. Replace with a real forecast model later.
-              </p>
-            </div>
+            {trend.some((t) => t.margin !== null) ? (
+              <MarginChart data={trend} />
+            ) : (
+              <p className="py-20 text-center text-sm text-muted-foreground">No sales in this period.</p>
+            )}
           </CardContent>
         </Card>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>Expenses by category — year to date</CardTitle>
+          <CardTitle>Expenses by category</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          {expenseBreakdown.map((e) => (
+          {costs.length === 0 && (
+            <p className="py-4 text-center text-sm text-muted-foreground">No expenses in this period.</p>
+          )}
+          {costs.map((e) => (
             <div key={e.category}>
               <div className="mb-1 flex items-center justify-between text-sm">
                 <span className="text-muted-foreground">{e.category}</span>
                 <span className="font-medium tabular-nums">{formatCurrency(e.amount)}</span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full rounded-full bg-brand/70"
-                  style={{ width: `${(e.amount / maxExpense) * 100}%` }}
-                />
+                <div className="h-full rounded-full bg-brand/70" style={{ width: `${(e.amount / maxCost) * 100}%` }} />
               </div>
             </div>
           ))}
@@ -156,33 +183,41 @@ function KpiCard({
   label,
   value,
   delta,
+  versus,
   sub,
   tone,
   invert,
 }: {
   label: string;
   value: string;
-  delta?: number;
+  delta?: number | null; // null: nothing earlier to compare with
+  versus?: string;
   sub?: string;
-  tone?: "success";
+  tone?: "success" | "destructive";
   invert?: boolean;
 }) {
-  // For expenses, a rise is "bad" — invert the color logic.
+  // For expenses, a rise is "bad", so invert the color logic.
   const up = (delta ?? 0) >= 0;
   const good = invert ? !up : up;
   return (
     <Card className="p-5">
       <p className="text-sm text-muted-foreground">{label}</p>
-      <p className={cn("mt-2 text-2xl font-semibold tracking-tight tabular-nums", tone === "success" && "text-success")}>
+      <p
+        className={cn(
+          "mt-2 text-2xl font-semibold tracking-tight tabular-nums",
+          tone === "success" && "text-success",
+          tone === "destructive" && "text-destructive"
+        )}
+      >
         {value}
       </p>
-      {delta !== undefined ? (
+      {delta != null ? (
         <p className={cn("mt-1 flex items-center gap-0.5 text-xs font-medium", good ? "text-success" : "text-destructive")}>
           {up ? <ArrowUpRight className="size-3.5" /> : <ArrowDownRight className="size-3.5" />}
-          {Math.abs(delta)}% vs last month
+          {Math.abs(delta).toFixed(1)}% {versus}
         </p>
       ) : (
-        sub && <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{sub ?? "Nothing earlier to compare"}</p>
       )}
     </Card>
   );
@@ -190,41 +225,33 @@ function KpiCard({
 
 // --- Transactions ----------------------------------------------------------
 
-function Transactions() {
-  const [entries, setEntries] = useState<LedgerEntry[]>(seedLedger);
+function Transactions({ data, range }: { data: FinanceData; range: DateRange }) {
   const [filter, setFilter] = useState<"all" | "income" | "expense">("all");
   const [adding, setAdding] = useState(false);
   const notify = useNotificationsStore((s) => s.add);
+  const canRecord = useAuthStore((s) => can(s.user?.role, "finance:manage"));
   const [draft, setDraft] = useState({
     description: "",
-    category: EXPENSE_CATEGORIES[0],
+    category: EXPENSE_CATEGORIES[0] as string,
     amount: "",
     method: METHODS[0],
   });
 
   const filtered = useMemo(
-    () => (filter === "all" ? entries : entries.filter((e) => e.type === filter)),
-    [entries, filter]
+    () => (filter === "all" ? data.transactions : data.transactions.filter((e) => e.type === filter)),
+    [data.transactions, filter]
   );
-
-  const income = entries.filter((e) => e.type === "income").reduce((s, e) => s + e.amount, 0);
-  const expense = entries.filter((e) => e.type === "expense").reduce((s, e) => s + e.amount, 0);
+  const truncated = data.transactionCount > data.transactions.length;
 
   function addExpense() {
     const amount = Number(draft.amount);
     if (!draft.description.trim() || !amount || amount <= 0) return;
-    setEntries((prev) => [
-      {
-        id: `t${Date.now()}`,
-        date: new Date().toISOString().slice(0, 10),
-        type: "expense",
-        category: draft.category,
-        description: draft.description.trim(),
-        method: draft.method,
-        amount,
-      },
-      ...prev,
-    ]);
+    record("/api/expenses", {
+      category: draft.category,
+      description: draft.description.trim(),
+      method: draft.method,
+      amount,
+    });
     notify({
       kind: "expense",
       title: "Expense added",
@@ -237,26 +264,26 @@ function Transactions() {
 
   function exportCsv() {
     downloadCSV(
-      "transactions",
+      `transactions-${toInputValue(range.start)}-to-${toInputValue(range.end)}`,
       ["Date", "Type", "Category", "Description", "Method", "Amount"],
-      filtered.map((e) => [e.date, e.type, e.category, e.description, e.method, e.amount])
+      filtered.map((e) => [formatWhen(e.at), e.type, e.category, e.description, e.method ?? "", e.amount])
     );
   }
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Card className="p-4">
           <p className="text-xs text-muted-foreground">Money in</p>
-          <p className="mt-1 text-lg font-semibold tabular-nums text-success">{formatCurrency(income)}</p>
+          <p className="mt-1 text-lg font-semibold tabular-nums text-success">{formatCurrency(data.moneyIn)}</p>
         </Card>
         <Card className="p-4">
           <p className="text-xs text-muted-foreground">Money out</p>
-          <p className="mt-1 text-lg font-semibold tabular-nums text-destructive">{formatCurrency(expense)}</p>
+          <p className="mt-1 text-lg font-semibold tabular-nums text-destructive">{formatCurrency(data.moneyOut)}</p>
         </Card>
         <Card className="p-4">
-          <p className="text-xs text-muted-foreground">Net</p>
-          <p className="mt-1 text-lg font-semibold tabular-nums">{formatCurrency(income - expense)}</p>
+          <p className="text-xs text-muted-foreground">Net cash</p>
+          <p className="mt-1 text-lg font-semibold tabular-nums">{formatCurrency(data.moneyIn - data.moneyOut)}</p>
         </Card>
       </div>
 
@@ -280,10 +307,12 @@ function Transactions() {
             <Button variant="outline" size="sm" onClick={exportCsv}>
               <Download className="size-4" /> Export
             </Button>
-            <Button size="sm" onClick={() => setAdding((a) => !a)}>
-              {adding ? <X className="size-4" /> : <Plus className="size-4" />}
-              {adding ? "Cancel" : "Add expense"}
-            </Button>
+            {canRecord && (
+              <Button size="sm" onClick={() => setAdding((a) => !a)}>
+                {adding ? <X className="size-4" /> : <Plus className="size-4" />}
+                {adding ? "Cancel" : "Add expense"}
+              </Button>
+            )}
           </div>
         </div>
 
@@ -338,7 +367,7 @@ function Transactions() {
             <tbody>
               {filtered.map((e) => (
                 <tr key={e.id} className="border-b border-border/60 last:border-0 hover:bg-muted/40">
-                  <td className="px-5 py-3 text-muted-foreground">{e.date}</td>
+                  <td className="whitespace-nowrap px-5 py-3 text-muted-foreground">{formatWhen(e.at)}</td>
                   <td className="px-5 py-3">
                     <span className="flex items-center gap-2">
                       <span className={cn("size-1.5 rounded-full", e.type === "income" ? "bg-success" : "bg-destructive")} />
@@ -348,7 +377,7 @@ function Transactions() {
                   <td className="px-5 py-3">
                     <Badge variant="muted">{e.category}</Badge>
                   </td>
-                  <td className="px-5 py-3 text-muted-foreground">{e.method}</td>
+                  <td className="px-5 py-3 text-muted-foreground">{e.method ?? "—"}</td>
                   <td
                     className={cn(
                       "px-5 py-3 text-right font-medium tabular-nums",
@@ -363,119 +392,118 @@ function Transactions() {
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-5 py-12 text-center text-muted-foreground">
-                    No {filter} transactions yet.
+                    No {filter === "all" ? "" : `${filter} `}transactions in this period.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+        {truncated && (
+          <p className="border-t border-border px-5 py-3 text-xs text-muted-foreground">
+            Listing the newest {data.transactions.length} of {data.transactionCount} transactions. The totals above
+            include all of them; choose a shorter period to list or export the rest.
+          </p>
+        )}
       </Card>
     </div>
   );
+}
+
+function formatWhen(iso: string) {
+  return new Date(iso).toLocaleString("en-GB", {
+    day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+  });
 }
 
 // --- Profit & Loss ---------------------------------------------------------
 
-function ProfitAndLoss() {
-  const p = monthlyPnl;
-  const netRevenue = p.grossSales - p.discounts;
-  const grossProfit = netRevenue - p.cogs;
-  const opexTotal = p.operatingExpenses.reduce((s, e) => s + e.amount, 0);
-  const operatingProfit = grossProfit - opexTotal;
-  const netProfit = operatingProfit - p.tax;
-  const grossMargin = (grossProfit / netRevenue) * 100;
-  const netMargin = (netProfit / netRevenue) * 100;
+function ProfitAndLoss({ data, range }: { data: FinanceData; range: DateRange }) {
+  const lines = pnlLines(data);
+  const firstCategory = lines.findIndex((l) => l.kind === "category");
+
+  function exportCsv() {
+    downloadCSV(
+      `profit-and-loss-${toInputValue(range.start)}-to-${toInputValue(range.end)}`,
+      ["Line", "Amount"],
+      lines.map((l) => [l.label, Number(l.value.toFixed(2))])
+    );
+  }
 
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader className="flex-row items-center justify-between">
-          <CardTitle>Profit &amp; loss statement</CardTitle>
-          <Badge variant="muted">{p.period}</Badge>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle>Profit &amp; loss statement</CardTitle>
+            <Badge variant="muted">{range.label}</Badge>
+          </div>
+          <Button variant="outline" size="sm" onClick={exportCsv}>
+            <Download className="size-4" /> Export
+          </Button>
         </CardHeader>
         <CardContent className="p-0">
           <dl className="divide-y divide-border">
-            <Row label="Gross sales" value={p.grossSales} />
-            <Row label="Less: discounts & returns" value={-p.discounts} muted />
-            <Row label="Net revenue" value={netRevenue} strong />
-            <Row label="Less: cost of goods sold" value={-p.cogs} muted />
-            <Row label="Gross profit" value={grossProfit} strong accent={`${grossMargin.toFixed(1)}% margin`} />
-
-            <div className="px-5 pt-4 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              Operating expenses
-            </div>
-            {p.operatingExpenses.map((e) => (
-              <Row key={e.category} label={e.category} value={-e.amount} muted indent />
+            {lines.map((l, i) => (
+              <div key={l.label}>
+                {i === firstCategory && (
+                  <p className="px-5 pt-4 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    Operating expenses
+                  </p>
+                )}
+                <Row line={l} />
+              </div>
             ))}
-            <Row label="Total operating expenses" value={-opexTotal} />
-            <Row label="Operating profit" value={operatingProfit} strong />
-            <Row label="Less: tax" value={-p.tax} muted />
-            <Row label="Net profit" value={netProfit} strong accent={`${netMargin.toFixed(1)}% margin`} highlight />
           </dl>
         </CardContent>
       </Card>
 
-      <div className="flex items-start gap-3 rounded-lg border border-warning/30 bg-warning/5 p-4">
-        <Info className="mt-0.5 size-4 shrink-0 text-warning" />
-        <div className="text-sm">
-          <p className="font-medium">Balance Sheet is intentionally not auto-generated</p>
-          <p className="mt-1 text-muted-foreground">
-            This P&amp;L sums transactions, which is fine for income statements. A correct Balance
-            Sheet and Cash Flow Statement require <strong>double-entry bookkeeping</strong> — every
-            transaction posting to two accounts so assets, liabilities, and equity always balance.
-            Build that ledger model before shipping financial statements you&apos;d file or share with
-            a bank.
-          </p>
+      {(data.current.tax > 0 || data.stockPurchases > 0) && (
+        <div className="flex items-start gap-3 rounded-lg border border-border bg-muted/30 p-4 text-sm">
+          <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+          <div className="space-y-1 text-muted-foreground">
+            <p className="font-medium text-foreground">Not counted in profit</p>
+            {data.current.tax > 0 && (
+              <p>{formatCurrency(data.current.tax)} sales tax collected. It is owed to the tax authority, not income.</p>
+            )}
+            {data.stockPurchases > 0 && (
+              <p>
+                {formatCurrency(data.stockPurchases)} spent on stock (restocking and supplier payments). It becomes a
+                cost when the goods are sold.
+              </p>
+            )}
+          </div>
         </div>
-      </div>
-
-      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <TrendingUp className="size-3.5" />
-        Figures use sample data and reconcile automatically — edit values in{" "}
-        <code className="rounded bg-muted px-1 py-0.5">mock-data.ts</code> to see subtotals update.
-      </p>
+      )}
     </div>
   );
 }
 
-function Row({
-  label,
-  value,
-  strong,
-  muted,
-  indent,
-  accent,
-  highlight,
-}: {
-  label: string;
-  value: number;
-  strong?: boolean;
-  muted?: boolean;
-  indent?: boolean;
-  accent?: string;
-  highlight?: boolean;
-}) {
+function Row({ line }: { line: PnlLine }) {
+  const { label, value, kind, note } = line;
+  const strong = kind === "subtotal" || kind === "total";
+  const muted = kind === "deduction" || kind === "category";
   return (
     <div
       className={cn(
-        "flex items-center justify-between px-5 py-3",
-        highlight && "bg-brand/5",
+        "flex items-center justify-between gap-4 px-5 py-3",
+        kind === "total" && "bg-brand/5",
         strong && "font-semibold"
       )}
     >
-      <dt className={cn("flex items-center gap-2", indent && "pl-4", muted && !strong && "text-muted-foreground")}>
+      <dt className={cn("flex flex-wrap items-center gap-x-2", kind === "category" && "pl-4", muted && "text-muted-foreground")}>
         {label}
-        {accent && <span className="text-xs font-normal text-muted-foreground">({accent})</span>}
+        {note && <span className="text-xs font-normal text-muted-foreground">({note})</span>}
       </dt>
       <dd
         className={cn(
-          "tabular-nums",
-          highlight && "text-lg text-brand",
-          value < 0 && !strong && "text-muted-foreground"
+          "whitespace-nowrap tabular-nums",
+          muted && "text-muted-foreground",
+          kind === "total" && "text-lg",
+          kind === "total" && (value < 0 ? "text-destructive" : "text-brand")
         )}
       >
-        {value < 0 ? "−" : ""}
+        {value < -0.004 ? "−" : ""}
         {formatCurrency(Math.abs(value))}
       </dd>
     </div>

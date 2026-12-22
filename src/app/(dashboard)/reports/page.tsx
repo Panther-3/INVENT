@@ -8,22 +8,23 @@ import {
   Boxes,
   Wallet,
   Landmark,
-  CalendarDays,
   type LucideIcon,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/ui/tabs";
-import { useSalesStore, type Sale } from "@/store/sales-store";
+import { DateRangeFilter } from "@/components/shared/date-range-filter";
+import { QueryState } from "@/components/shared/query-state";
+import { useFinance, useSales, type DbSale } from "@/hooks/use-finance";
+import { DEFAULT_FILTER, parseDay, resolveRange, toInputValue } from "@/lib/date-range";
+import { formatPct, pnlLines, profit, type FinanceData } from "@/lib/finance";
 import { useProductsStore } from "@/store/products-store";
 import { useBusinessStore } from "@/store/business-store";
-import { ledger } from "@/lib/mock-data";
 import type { Product } from "@/types";
 import { formatCurrency, formatNumber, downloadCSV, cn } from "@/lib/utils";
 
 type ReportType = "sales" | "inventory" | "finance" | "tax";
-type Preset = "today" | "week" | "month" | "quarter" | "year" | "custom";
 
 const REPORTS: { value: ReportType; label: string; icon: LucideIcon }[] = [
   { value: "sales", label: "Sales", icon: Banknote },
@@ -31,16 +32,6 @@ const REPORTS: { value: ReportType; label: string; icon: LucideIcon }[] = [
   { value: "finance", label: "Finance", icon: Wallet },
   { value: "tax", label: "Tax", icon: Landmark },
 ];
-
-const PRESETS: { value: Preset; label: string }[] = [
-  { value: "today", label: "Today" },
-  { value: "week", label: "This week" },
-  { value: "month", label: "This month" },
-  { value: "quarter", label: "This quarter" },
-  { value: "year", label: "This year" },
-];
-
-const TAX_RATE = 0.03;
 
 interface Kpi {
   label: string;
@@ -61,75 +52,11 @@ interface Section {
 interface ReportData {
   kpis: Kpi[];
   sections: Section[];
-  dateFiltered: boolean;
-}
-
-// --- date helpers ----------------------------------------------------------
-
-function startOfDay(d: Date) {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
-}
-function endOfDay(d: Date) {
-  const x = new Date(d);
-  x.setHours(23, 59, 59, 999);
-  return x;
-}
-function toInputValue(d: Date) {
-  const m = `${d.getMonth() + 1}`.padStart(2, "0");
-  const day = `${d.getDate()}`.padStart(2, "0");
-  return `${d.getFullYear()}-${m}-${day}`;
-}
-function parseInput(value: string, edge: "start" | "end") {
-  const [y, m, d] = value.split("-").map(Number);
-  const date = new Date(y, (m || 1) - 1, d || 1);
-  return edge === "start" ? startOfDay(date) : endOfDay(date);
-}
-
-/** Resolve the active preset / custom dates into a [start, end] interval. */
-function resolveRange(preset: Preset, from: string, to: string): { start: Date; end: Date; label: string } {
-  const now = new Date();
-  const end = endOfDay(now);
-
-  if (preset === "custom" && from) {
-    const start = parseInput(from, "start");
-    const stop = to ? parseInput(to, "end") : endOfDay(parseInput(from, "start"));
-    const sameDay = toInputValue(start) === toInputValue(stop);
-    return {
-      start,
-      end: stop,
-      label: sameDay
-        ? start.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })
-        : `${start.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} – ${stop.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`,
-    };
-  }
-
-  if (preset === "today") return { start: startOfDay(now), end, label: "Today" };
-
-  if (preset === "week") {
-    const dow = (now.getDay() + 6) % 7; // 0 = Monday
-    const start = startOfDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow));
-    return { start, end, label: "This week" };
-  }
-  if (preset === "month") {
-    return { start: startOfDay(new Date(now.getFullYear(), now.getMonth(), 1)), end, label: "This month" };
-  }
-  if (preset === "quarter") {
-    const q = Math.floor(now.getMonth() / 3) * 3;
-    return { start: startOfDay(new Date(now.getFullYear(), q, 1)), end, label: "This quarter" };
-  }
-  return { start: startOfDay(new Date(now.getFullYear(), 0, 1)), end, label: "This year" };
 }
 
 // --- report builders -------------------------------------------------------
 
-function buildSales(sales: Sale[], start: Date, end: Date): ReportData {
-  const inRange = sales.filter((s) => {
-    const t = new Date(s.dateTime).getTime();
-    return t >= start.getTime() && t <= end.getTime();
-  });
-
+function buildSales(inRange: DbSale[]): ReportData {
   const totalSales = inRange.reduce((a, s) => a + s.total, 0);
   const orders = inRange.length;
   const items = inRange.reduce((a, s) => a + s.itemCount, 0);
@@ -161,15 +88,15 @@ function buildSales(sales: Sale[], start: Date, end: Date): ReportData {
         hour: "2-digit",
         minute: "2-digit",
       }),
+      s.reference,
       s.method,
       s.itemCount,
       Number(s.total.toFixed(2)),
     ]);
 
   return {
-    dateFiltered: true,
     kpis: [
-      { label: "Total sales", value: formatCurrency(totalSales), tone: "brand" },
+      { label: "Total sales (incl. tax)", value: formatCurrency(totalSales), tone: "brand" },
       { label: "Transactions", value: formatNumber(orders) },
       { label: "Items sold", value: formatNumber(items) },
       { label: "Avg. sale", value: formatCurrency(aov) },
@@ -178,16 +105,16 @@ function buildSales(sales: Sale[], start: Date, end: Date): ReportData {
       {
         key: "transactions",
         title: "Sales — every transaction in the period",
-        headers: ["Date / time", "Method", "Items", "Amount"],
+        headers: ["Date / time", "Receipt", "Method", "Items", "Amount (incl. tax)"],
         rows: txnRows,
-        footer: ["Total", "", items, Number(totalSales.toFixed(2))],
-        money: [3],
+        footer: ["Total", "", "", items, Number(totalSales.toFixed(2))],
+        money: [4],
         empty: "No sales recorded in this period.",
       },
       {
         key: "products",
         title: "Products sold",
-        headers: ["Product", "Qty sold", "Revenue"],
+        headers: ["Product", "Qty sold", "Revenue (before tax)"],
         rows: productRows,
         footer: ["Total", items, Number(productRev.toFixed(2))],
         money: [2],
@@ -204,7 +131,6 @@ function buildInventory(products: Product[]): ReportData {
   const lowStock = products.filter((p) => p.quantity <= p.reorderLevel).length;
 
   return {
-    dateFiltered: false,
     kpis: [
       { label: "Total SKUs", value: formatNumber(products.length) },
       { label: "Units in stock", value: formatNumber(totalUnits) },
@@ -231,63 +157,52 @@ function buildInventory(products: Product[]): ReportData {
   };
 }
 
-function buildFinance(start: Date, end: Date): ReportData {
-  const entries = ledger.filter((e) => {
-    const t = parseInput(e.date, "start").getTime();
-    return t >= startOfDay(start).getTime() && t <= end.getTime();
-  });
-
-  const income = entries.filter((e) => e.type === "income").reduce((a, e) => a + e.amount, 0);
-  const expenses = entries.filter((e) => e.type === "expense").reduce((a, e) => a + e.amount, 0);
-  const net = income - expenses;
-  const margin = income ? (net / income) * 100 : 0;
-
-  const rows = entries
-    .slice()
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .map((e) => [
-      new Date(e.date).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
-      e.type === "income" ? "Income" : "Expense",
-      e.category,
-      e.description,
-      e.method,
-      Number((e.type === "expense" ? -e.amount : e.amount).toFixed(2)),
-    ]);
-
+function buildFinance(data: FinanceData): ReportData {
+  const p = profit(data.current);
   return {
-    dateFiltered: true,
     kpis: [
-      { label: "Revenue", value: formatCurrency(income), tone: "success" },
-      { label: "Expenses", value: formatCurrency(expenses), tone: "warning" },
-      { label: "Net profit", value: formatCurrency(net), tone: net >= 0 ? "success" : "destructive" },
-      { label: "Net margin", value: `${margin.toFixed(1)}%` },
+      { label: "Revenue", value: formatCurrency(p.revenue), tone: "success" },
+      { label: "Expenses", value: formatCurrency(p.expenses), tone: "warning" },
+      { label: "Net profit", value: formatCurrency(p.net), tone: p.net >= 0 ? "success" : "destructive" },
+      { label: "Net margin", value: formatPct(p.netMargin) },
     ],
     sections: [
       {
-        key: "ledger",
-        title: "Income & expenses",
-        headers: ["Date", "Type", "Category", "Description", "Method", "Amount"],
-        rows,
-        footer: ["Net", "", "", "", "", Number(net.toFixed(2))],
-        money: [5],
-        empty: "No financial activity in this period.",
+        key: "profit-and-loss",
+        title: "Profit & loss",
+        headers: ["Line", "Amount"],
+        rows: pnlLines(data).map((l) => [l.label, Number(l.value.toFixed(2))]),
+        money: [1],
+        empty: "",
+      },
+      {
+        key: "transactions",
+        title:
+          data.transactionCount > data.transactions.length
+            ? `Money in and out (newest ${data.transactions.length} of ${data.transactionCount})`
+            : "Money in and out",
+        headers: ["Date", "Category", "Description", "Method", "Amount"],
+        rows: data.transactions.map((t) => [
+          new Date(t.at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+          t.category,
+          t.description,
+          t.method ?? "—",
+          t.type === "expense" ? -t.amount : t.amount,
+        ]),
+        footer: ["Net cash", "", "", "", Number((data.moneyIn - data.moneyOut).toFixed(2))],
+        money: [4],
+        empty: "No money in or out in this period.",
       },
     ],
   };
 }
 
-function buildTax(sales: Sale[], start: Date, end: Date): ReportData {
-  const inRange = sales.filter((s) => {
-    const t = new Date(s.dateTime).getTime();
-    return t >= start.getTime() && t <= end.getTime();
-  });
-
-  // Each POS sale total already includes tax at TAX_RATE.
+function buildTax(inRange: DbSale[]): ReportData {
   const byDay = new Map<string, { orders: number; net: number; tax: number; gross: number }>();
   for (const s of inRange) {
     const key = toInputValue(new Date(s.dateTime));
-    const net = s.total / (1 + TAX_RATE);
-    const tax = s.total - net;
+    const net = s.subtotal - s.discount;
+    const tax = s.tax;
     const e = byDay.get(key) ?? { orders: 0, net: 0, tax: 0, gross: 0 };
     e.orders += 1;
     e.net += net;
@@ -299,22 +214,21 @@ function buildTax(sales: Sale[], start: Date, end: Date): ReportData {
   const rows = [...byDay.entries()]
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([day, e]) => [
-      new Date(day).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
+      parseDay(day).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
       e.orders,
       Number(e.net.toFixed(2)),
       Number(e.tax.toFixed(2)),
       Number(e.gross.toFixed(2)),
     ]);
 
-  const taxableNet = inRange.reduce((a, s) => a + s.total / (1 + TAX_RATE), 0);
-  const taxCollected = inRange.reduce((a, s) => a + (s.total - s.total / (1 + TAX_RATE)), 0);
+  const taxableNet = inRange.reduce((a, s) => a + s.subtotal - s.discount, 0);
+  const taxCollected = inRange.reduce((a, s) => a + s.tax, 0);
   const gross = inRange.reduce((a, s) => a + s.total, 0);
 
   return {
-    dateFiltered: true,
     kpis: [
       { label: "Taxable sales", value: formatCurrency(taxableNet) },
-      { label: "Tax rate", value: `${(TAX_RATE * 100).toFixed(0)}%` },
+      { label: "Tax rate", value: taxableNet > 0 ? `${((taxCollected / taxableNet) * 100).toFixed(1)}%` : "—" },
       { label: "Tax collected", value: formatCurrency(taxCollected), tone: "brand" },
       { label: "Gross (incl. tax)", value: formatCurrency(gross) },
     ],
@@ -342,36 +256,35 @@ function renderCell(value: string | number, isMoney: boolean) {
 
 export default function ReportsPage() {
   const [report, setReport] = useState<ReportType>("sales");
-  const [preset, setPreset] = useState<Preset>("month");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const [filter, setFilter] = useState(DEFAULT_FILTER);
+  const range = useMemo(() => resolveRange(filter), [filter]);
 
-  const sales = useSalesStore((s) => s.sales);
   const products = useProductsStore((s) => s.products);
   const businessName = useBusinessStore((s) => s.name) || "Canada's Ventures";
 
-  const range = useMemo(() => resolveRange(preset, from, to), [preset, from, to]);
+  // Only the open report's figures are fetched.
+  const needsSales = report === "sales" || report === "tax";
+  const salesQuery = useSales(range, needsSales);
+  const financeQuery = useFinance(range, report === "finance");
+  const query = needsSales ? salesQuery : financeQuery;
 
-  const data = useMemo<ReportData>(() => {
-    if (report === "sales") return buildSales(sales, range.start, range.end);
+  const data = useMemo<ReportData | null>(() => {
     if (report === "inventory") return buildInventory(products);
-    if (report === "finance") return buildFinance(range.start, range.end);
-    return buildTax(sales, range.start, range.end);
-  }, [report, sales, products, range]);
+    if (report === "finance") return financeQuery.data ? buildFinance(financeQuery.data) : null;
+    if (!salesQuery.data) return null;
+    return report === "sales" ? buildSales(salesQuery.data.sales) : buildTax(salesQuery.data.sales);
+  }, [report, products, financeQuery.data, salesQuery.data]);
+  const dateFiltered = report !== "inventory";
+  const failed = dateFiltered && query.error;
 
   const activeMeta = REPORTS.find((r) => r.value === report)!;
   const ActiveIcon = activeMeta.icon;
 
   function handleExport() {
+    if (!data) return;
     const primary = data.sections[0];
-    const suffix = data.dateFiltered ? toInputValue(range.start) : "current";
+    const suffix = dateFiltered ? `${toInputValue(range.start)}-to-${toInputValue(range.end)}` : "current";
     downloadCSV(`${report}-${primary.key}-${suffix}`, primary.headers, primary.rows);
-  }
-
-  function pickDay(value: string) {
-    setFrom(value);
-    if (!to || to < value) setTo(value);
-    setPreset("custom");
   }
 
   return (
@@ -387,7 +300,7 @@ export default function ReportsPage() {
           <Button variant="outline" size="sm" onClick={() => window.print()}>
             <Printer className="size-4" /> Print / PDF
           </Button>
-          <Button size="sm" onClick={handleExport}>
+          <Button size="sm" onClick={handleExport} disabled={!data || !!failed}>
             <Download className="size-4" /> Export CSV
           </Button>
         </div>
@@ -402,68 +315,7 @@ export default function ReportsPage() {
         />
       </div>
 
-      {/* Date controls */}
-      <div className="flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-3 print:hidden lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-1">
-          {PRESETS.map((p) => (
-            <button
-              key={p.value}
-              onClick={() => {
-                setPreset(p.value);
-                setFrom("");
-                setTo("");
-              }}
-              className={cn(
-                "rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
-                preset === p.value
-                  ? "bg-card text-foreground shadow-sm ring-1 ring-border"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <CalendarDays className="size-4 shrink-0 text-muted-foreground" />
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="hidden sm:inline">From</span>
-            <input
-              type="date"
-              value={from}
-              max={to || undefined}
-              onChange={(e) => pickDay(e.target.value)}
-              className="rounded-md border border-input bg-background px-2 py-1 text-sm text-foreground"
-            />
-          </label>
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="hidden sm:inline">To</span>
-            <input
-              type="date"
-              value={to}
-              min={from || undefined}
-              onChange={(e) => {
-                setTo(e.target.value);
-                setPreset("custom");
-              }}
-              className="rounded-md border border-input bg-background px-2 py-1 text-sm text-foreground"
-            />
-          </label>
-          {preset === "custom" && (
-            <button
-              onClick={() => {
-                setPreset("month");
-                setFrom("");
-                setTo("");
-              }}
-              className="rounded-md px-2 py-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-            >
-              Reset
-            </button>
-          )}
-        </div>
-      </div>
+      {dateFiltered && <DateRangeFilter value={filter} onChange={setFilter} />}
 
       {/* Active range summary */}
       <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -471,7 +323,7 @@ export default function ReportsPage() {
           <ActiveIcon className="size-3.5 text-brand" />
           {activeMeta.label}
         </Badge>
-        {data.dateFiltered ? (
+        {dateFiltered ? (
           <span className="text-muted-foreground">
             Showing <span className="font-medium text-foreground">{range.label}</span>
           </span>
@@ -486,11 +338,15 @@ export default function ReportsPage() {
           {businessName} &mdash; {activeMeta.label} report
         </h2>
         <p className="text-sm text-muted-foreground">
-          {data.dateFiltered ? range.label : "Live stock snapshot"} &middot; generated{" "}
+          {dateFiltered ? range.label : "Live stock snapshot"} &middot; generated{" "}
           {new Date().toLocaleDateString("en-GB")}
         </p>
       </div>
 
+      {failed || !data ? (
+        <QueryState error={failed || null} onRetry={() => void query.refetch()} />
+      ) : (
+      <div className={cn("space-y-6 transition-opacity", dateFiltered && query.isPlaceholderData && "opacity-50")}>
       {/* KPIs */}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         {data.kpis.map((k) => (
@@ -575,6 +431,8 @@ export default function ReportsPage() {
           </div>
         </Card>
       ))}
+      </div>
+      )}
     </div>
   );
 }

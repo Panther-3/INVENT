@@ -7,13 +7,27 @@ import { Button } from "@/components/ui/button";
 import { ReceiptModal, type Receipt } from "@/components/cart/receipt-modal";
 import { useCartStore } from "@/store/cart-store";
 import { useNotificationsStore } from "@/store/notifications-store";
+import { useProductsStore } from "@/store/products-store";
+import { useSalesStore } from "@/store/sales-store";
 import { useUIStore } from "@/store/ui-store";
 import { useAuthStore } from "@/store/auth-store";
 import { isSalesperson } from "@/lib/roles";
+import { record } from "@/lib/outbox";
 import { formatCurrency, cn } from "@/lib/utils";
 
 const TAX_RATE = 0.03;
 const PAYMENT_METHODS = ["Cash", "Mobile Money", "Card"] as const;
+
+// Date, time and a random tail, e.g. R-261222-071055-K3F. The database needs
+// receipt numbers to be unique, including across two tills in the same second.
+function receiptNumber() {
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  const date = `${two(d.getFullYear() % 100)}${two(d.getMonth() + 1)}${two(d.getDate())}`;
+  const time = `${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+  const tail = Math.random().toString(36).slice(2, 5).toUpperCase().padEnd(3, "0");
+  return `R-${date}-${time}-${tail}`;
+}
 
 export function CartDrawer() {
   const user = useAuthStore((s) => s.user);
@@ -21,6 +35,8 @@ export function CartDrawer() {
   const setCartOpen = useUIStore((s) => s.setCartOpen);
   const { lines, setQuantity, setUnitPrice, removeLine, clear } = useCartStore();
   const notify = useNotificationsStore((s) => s.add);
+  const products = useProductsStore((s) => s.products);
+  const recordSale = useSalesStore((s) => s.recordSale);
 
   const [method, setMethod] = useState<(typeof PAYMENT_METHODS)[number]>("Cash");
   const [received, setReceived] = useState("");
@@ -41,8 +57,34 @@ export function CartDrawer() {
   const canCharge = lines.length > 0 && !unpriced && !shortfall;
 
   function checkout() {
+    const number = receiptNumber();
+    // Saved to the database (and retried if it can't be reached right now).
+    record("/api/sales", {
+      reference: number,
+      method,
+      tax: Math.round(tax * 100) / 100,
+      items: lines.map((l) => {
+        const product = products.find((p) => p.id === l.productId);
+        return {
+          sku: product?.sku ?? l.productId,
+          name: l.name,
+          unitPrice: l.unitPrice,
+          unitCost: product?.costPrice ?? 0,
+          quantity: l.quantity,
+        };
+      }),
+    });
+    // This device's copy, used by the cashier dashboard.
+    recordSale({
+      method,
+      total,
+      received: receivedNum,
+      change,
+      itemCount: lines.reduce((s, l) => s + l.quantity, 0),
+      lines: lines.map((l) => ({ name: l.name, quantity: l.quantity, unitPrice: l.unitPrice })),
+    });
     setReceipt({
-      number: `R-${Date.now().toString().slice(-6)}`,
+      number,
       dateTime: new Date().toLocaleString(),
       business: user?.businessName ?? "BusinessFlow",
       cashier: user?.name ?? "Cashier",
@@ -58,7 +100,7 @@ export function CartDrawer() {
     setReceived("");
     setCartOpen(false);
     const saleBody = `${formatCurrency(total)} · ${lines.length} item(s) · ${method}`;
-    // notify() records the sale locally and broadcasts it to all users.
+    // notify() alerts every user of the business.
     notify({ kind: "sale", title: "Sale completed", body: saleBody, href: "/pos" });
   }
 

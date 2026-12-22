@@ -21,6 +21,7 @@ import { Drawer } from "@/components/ui/drawer";
 import { customerPurchases, type Customer } from "@/lib/mock-data";
 import { useCustomersStore, type Payment } from "@/store/customers-store";
 import { useNotificationsStore } from "@/store/notifications-store";
+import { record } from "@/lib/outbox";
 import { formatCurrency, formatNumber, cn, downloadCSV } from "@/lib/utils";
 
 type Segment = "all" | "owing" | "settled" | "vip";
@@ -260,6 +261,7 @@ function CustomerDrawer({ customerId, onClose }: { customerId: string | null; on
     recordPayment(customer.id, value);
     setAmount("");
     if (applied > 0) {
+      record("/api/payments", { type: "CUSTOMER", partyName: customer.name, amount: applied });
       notify({
         kind: "payment",
         title: "Payment received",

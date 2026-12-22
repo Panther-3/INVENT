@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Drawer } from "@/components/ui/drawer";
 import { useProductsStore } from "@/store/products-store";
 import { useNotificationsStore } from "@/store/notifications-store";
+import { record as saveRecord } from "@/lib/outbox";
 import { useAuthStore } from "@/store/auth-store";
 import {
   useReturnsStore,
@@ -199,20 +200,38 @@ function NewReturnDrawer({ open, onClose }: { open: boolean; onClose: () => void
   }
 
   function submit() {
-    if (lines.length === 0) return;
+    const returned = lines.filter((l) => l.quantity > 0);
+    if (returned.length === 0) return;
     const record = recordReturn({
       reference: reference.trim() || undefined,
       customer: customer.trim() || undefined,
       method,
       cashier,
-      lines: lines.map((l) => ({ ...l })),
+      lines: returned.map((l) => ({ ...l })),
+    });
+    saveRecord("/api/returns", {
+      reference: reference.trim() || undefined,
+      customerName: customer.trim() || undefined,
+      method,
+      items: returned.map((l) => {
+        const product = products.find((p) => p.id === l.productId);
+        return {
+          sku: product?.sku ?? l.productId,
+          name: l.name,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
+          unitCost: product?.costPrice ?? 0,
+          reason: l.reason,
+          restock: l.restock,
+        };
+      }),
     });
     // Put resellable items back into stock.
-    lines.forEach((l) => { if (l.restock) adjustStock(l.productId, l.quantity); });
+    returned.forEach((l) => { if (l.restock) adjustStock(l.productId, l.quantity); });
     notify({
       kind: "return",
       title: "Return processed",
-      body: `${formatCurrency(record.refundTotal)} refunded · ${lines.length} item(s) · ${method}`,
+      body: `${formatCurrency(record.refundTotal)} refunded · ${returned.length} item(s) · ${method}`,
       href: "/returns",
     });
     reset();

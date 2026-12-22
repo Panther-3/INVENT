@@ -11,10 +11,11 @@ interface DrawerProps {
   subtitle?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  size?: "md" | "lg";
 }
 
 /** Right-side slide-over panel with overlay. No external dependencies. */
-export function Drawer({ open, onClose, title, subtitle, children, footer }: DrawerProps) {
+export function Drawer({ open, onClose, title, subtitle, children, footer, size = "md" }: DrawerProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     if (open) document.addEventListener("keydown", onKey);
@@ -35,7 +36,8 @@ export function Drawer({ open, onClose, title, subtitle, children, footer }: Dra
         role="dialog"
         aria-modal="true"
         className={cn(
-          "fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col bg-card shadow-xl transition-transform duration-200",
+          "fixed inset-y-0 right-0 z-50 flex w-full flex-col bg-card shadow-xl transition-transform duration-200",
+          size === "lg" ? "max-w-2xl" : "max-w-md",
           open ? "translate-x-0" : "translate-x-full"
         )}
       >

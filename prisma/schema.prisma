@@ -77,6 +77,8 @@ model Business {
   suppliers   Supplier[]
   sales       Sale[]
   expenses    Expense[]
+  saleReturns SaleReturn[]
+  accountPayments AccountPayment[]
   notifications Notification[]
   auditLogs   AuditLog[]
 }
@@ -96,6 +98,8 @@ model User {
 
   sales        Sale[]
   expenses     Expense[]
+  saleReturns  SaleReturn[]
+  accountPayments AccountPayment[]
   auditLogs    AuditLog[]
 
   @@index([businessId])
@@ -198,10 +202,14 @@ model SaleItem {
   id         String   @id @default(cuid())
   saleId     String
   sale       Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  productId  String
-  product    Product  @relation(fields: [productId], references: [id])
+  // Optional: products added in the app may not exist in this table yet.
+  productId  String?
+  product    Product? @relation(fields: [productId], references: [id])
   name       String
   unitPrice  Decimal  @db.Decimal(12, 2)
+  // What the item cost us at the moment of sale, so profit stays correct
+  // even when the product's cost price changes later.
+  unitCost   Decimal  @default(0) @db.Decimal(12, 2)
   quantity   Int
   lineTotal  Decimal  @db.Decimal(12, 2)
 
@@ -268,11 +276,54 @@ model Expense {
   category    String
   description String?
   amount      Decimal       @db.Decimal(12, 2)
+  method      String?
   status      ExpenseStatus @default(PAID)
   recordedById String
   recordedBy  User          @relation(fields: [recordedById], references: [id])
   incurredAt  DateTime      @default(now())
   createdAt   DateTime      @default(now())
+
+  @@index([businessId])
+}
+
+// Goods brought back by customers. Reduces revenue in the P&L.
+model SaleReturn {
+  id            String   @id @default(cuid())
+  businessId    String
+  business      Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  reference     String?
+  customerName  String?
+  method        String
+  refundTotal   Decimal  @db.Decimal(12, 2)
+  // Cost of the items that went back on the shelf (taken off cost of goods sold).
+  restockedCost Decimal  @default(0) @db.Decimal(12, 2)
+  items         Json
+  recordedById  String
+  recordedBy    User     @relation(fields: [recordedById], references: [id])
+  createdAt     DateTime @default(now())
+
+  @@index([businessId])
+}
+
+enum AccountPaymentType {
+  CUSTOMER
+  SUPPLIER
+}
+
+// Money moving on account: customers paying off credit, or us paying suppliers.
+// Cash movements only; these are never profit or loss.
+model AccountPayment {
+  id           String             @id @default(cuid())
+  businessId   String
+  business     Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  type         AccountPaymentType
+  partyName    String
+  reference    String?
+  method       String?
+  amount       Decimal            @db.Decimal(12, 2)
+  recordedById String
+  recordedBy   User               @relation(fields: [recordedById], references: [id])
+  createdAt    DateTime           @default(now())
 
   @@index([businessId])
 }

@@ -19,7 +19,9 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    if (!user) {
+    // On a page refresh the first render still sees no user, although the saved
+    // session is already loaded. Ask the store directly before redirecting.
+    if (!useAuthStore.getState().user) {
       router.replace("/login");
     } else {
       setReady(true);

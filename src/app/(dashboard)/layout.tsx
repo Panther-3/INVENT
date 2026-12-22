@@ -3,6 +3,7 @@ import { Sidebar } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
 import { CartDrawer } from "@/components/cart/cart-drawer";
 import { BusinessBootstrap } from "@/components/layout/business-bootstrap";
+import { OutboxSync } from "@/components/layout/outbox-sync";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -16,6 +17,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       </div>
       <CartDrawer />
       <BusinessBootstrap />
+      <OutboxSync />
     </AuthGuard>
   );
 }

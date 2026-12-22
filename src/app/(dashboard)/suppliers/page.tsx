@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, Fragment } from "react";
 import {
   Search, Plus, Download, Truck, Wallet, ClipboardList, Star,
-  Phone, Mail, MapPin, Pencil, Trash2, ChevronRight, ArrowLeft, Package,
+  Phone, Mail, MapPin, Pencil, Trash2, ChevronRight, PackageCheck, X,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -14,12 +14,16 @@ import { Drawer } from "@/components/ui/drawer";
 import { type Supplier } from "@/lib/mock-data";
 import {
   useSuppliersStore,
-  type OrderLine,
   type SupplierOrder,
   type SupplierPayment,
 } from "@/store/suppliers-store";
 import { useProductsStore } from "@/store/products-store";
 import { useNotificationsStore } from "@/store/notifications-store";
+import { useAuthStore } from "@/store/auth-store";
+import { PurchaseOrderDrawer } from "@/components/suppliers/purchase-order-drawer";
+import { record } from "@/lib/outbox";
+import { can } from "@/lib/permissions";
+import { formatDay, toInputValue } from "@/lib/date-range";
 import { formatCurrency, formatNumber, cn, downloadCSV } from "@/lib/utils";
 
 type Tab = "directory" | "orders";
@@ -30,6 +34,77 @@ function payState(o: SupplierOrder): { label: string; variant: "muted" | "warnin
   if (remaining <= 0) return { label: "Paid", variant: "success" };
   if ((o.paid ?? 0) > 0) return { label: "Partly paid", variant: "warning" };
   return { label: "Unpaid", variant: "muted" };
+}
+
+// Where the goods are. Orders past their expected date are flagged.
+function deliveryState(o: SupplierOrder): { label: string; variant: "muted" | "warning" | "success"; note?: string } {
+  if (o.status === "Received") {
+    return { label: "Received", variant: "success", note: o.receivedDate ? formatDay(o.receivedDate) : undefined };
+  }
+  if (o.expectedDate && o.expectedDate < toInputValue(new Date())) {
+    return { label: "Overdue", variant: "warning", note: `due ${formatDay(o.expectedDate)}` };
+  }
+  return { label: "Ordered", variant: "muted", note: o.expectedDate ? `due ${formatDay(o.expectedDate)}` : undefined };
+}
+
+const useCanManage = () => useAuthStore((s) => can(s.user?.role, "suppliers:manage"));
+
+/** Mark received / cancel, with a notification for everyone. */
+function OrderActions({ supplierId, supplierName, order }: { supplierId: string; supplierName: string; order: SupplierOrder }) {
+  const canManage = useCanManage();
+  const receiveOrder = useSuppliersStore((s) => s.receiveOrder);
+  const cancelOrder = useSuppliersStore((s) => s.cancelOrder);
+  const notify = useNotificationsStore((s) => s.add);
+  if (!canManage || order.status !== "Ordered") return null;
+  const cancellable = (order.paid ?? 0) <= 0;
+
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button
+        size="sm"
+        onClick={() => {
+          receiveOrder(supplierId, order.id);
+          notify({
+            kind: "order",
+            title: "Stock received from supplier",
+            body: `${order.id} · ${supplierName} · ${order.lines.length} product${order.lines.length === 1 ? "" : "s"}`,
+            href: "/suppliers",
+          });
+        }}
+      >
+        <PackageCheck className="size-4" /> Mark as received
+      </Button>
+      {cancellable && (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            if (!confirm(`Cancel ${order.id} from ${supplierName}? ${formatCurrency(order.total)} will come off what you owe them.`)) return;
+            cancelOrder(supplierId, order.id);
+            notify({ kind: "order", title: "Purchase order cancelled", body: `${order.id} · ${supplierName}`, href: "/suppliers" });
+          }}
+        >
+          <X className="size-4" /> Cancel order
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Reference, notes and dates of an order, when there are any. */
+function OrderDetails({ order }: { order: SupplierOrder }) {
+  const items = [
+    order.reference && `Invoice ${order.reference}`,
+    order.status === "Received" && order.receivedDate && `Received ${formatDay(order.receivedDate)}`,
+    order.status === "Ordered" && order.expectedDate && `Expected ${formatDay(order.expectedDate)}`,
+  ].filter(Boolean) as string[];
+  if (items.length === 0 && !order.notes) return null;
+  return (
+    <div className="space-y-0.5 text-xs text-muted-foreground">
+      {items.length > 0 && <p>{items.join(" · ")}</p>}
+      {order.notes && <p className="italic">“{order.notes}”</p>}
+    </div>
+  );
 }
 
 // Stable references so store selectors don't loop.
@@ -56,7 +131,7 @@ export default function SuppliersPage() {
         />
       </div>
 
-      {tab === "directory" ? <Directory /> : <Orders onGoToDirectory={() => setTab("directory")} />}
+      {tab === "directory" ? <Directory /> : <Orders />}
     </div>
   );
 }
@@ -70,6 +145,7 @@ function Directory() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Supplier | null>(null);
+  const [orderFor, setOrderFor] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -177,28 +253,43 @@ function Directory() {
       </Card>
 
       <SupplierFormDrawer open={formOpen} onClose={() => setFormOpen(false)} supplier={editing} />
-      <SupplierDrawer supplierId={selectedId} onClose={() => setSelectedId(null)} />
+      <SupplierDrawer
+        supplierId={selectedId}
+        onClose={() => setSelectedId(null)}
+        onNewOrder={(id) => {
+          setSelectedId(null);
+          setOrderFor(id);
+        }}
+      />
+      <PurchaseOrderDrawer
+        open={!!orderFor}
+        supplierId={orderFor}
+        onClose={() => setOrderFor(null)}
+        onPlaced={() => setSelectedId(orderFor)}
+      />
     </div>
   );
 }
 
-function Orders({ onGoToDirectory }: { onGoToDirectory: () => void }) {
+function Orders() {
   const suppliers = useSuppliersStore((s) => s.suppliers);
   const ordersMap = useSuppliersStore((s) => s.orders);
+  const canManage = useCanManage();
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
 
   const all = useMemo(() => {
     return suppliers
       .flatMap((sup) => (ordersMap[sup.id] ?? []).map((o) => ({ ...o, supplierId: sup.id, supplierName: sup.name })))
-      .sort((a, b) => b.date.localeCompare(a.date));
+      .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id, undefined, { numeric: true }));
   }, [suppliers, ordersMap]);
 
   const totals = useMemo(() => {
-    const open = all.filter((p) => p.total - (p.paid ?? 0) > 0);
+    const unpaid = all.filter((p) => p.total - (p.paid ?? 0) > 0);
     return {
       count: all.length,
-      open: open.length,
-      openValue: open.reduce((s, p) => s + (p.total - (p.paid ?? 0)), 0),
+      awaiting: all.filter((p) => p.status === "Ordered").length,
+      unpaidValue: unpaid.reduce((s, p) => s + (p.total - (p.paid ?? 0)), 0),
       value: all.reduce((s, p) => s + p.total, 0),
     };
   }, [all]);
@@ -206,8 +297,11 @@ function Orders({ onGoToDirectory }: { onGoToDirectory: () => void }) {
   function exportCsv() {
     downloadCSV(
       "purchase-orders",
-      ["PO", "Supplier", "Date", "Items", "Total", "Status"],
-      all.map((p) => [p.id, p.supplierName, p.date, p.lines.length, p.total, p.status])
+      ["PO", "Supplier", "Order date", "Delivery", "Expected", "Received", "Invoice no.", "Items", "Total", "Paid", "Balance", "Notes"],
+      all.map((p) => [
+        p.id, p.supplierName, p.date, p.status, p.expectedDate ?? "", p.receivedDate ?? "", p.reference ?? "",
+        p.lines.length, p.total, p.paid ?? 0, p.total - (p.paid ?? 0), p.notes ?? "",
+      ])
     );
   }
 
@@ -215,13 +309,15 @@ function Orders({ onGoToDirectory }: { onGoToDirectory: () => void }) {
     <div className="space-y-6">
       <div className="flex justify-end gap-2">
         <Button variant="outline" size="sm" onClick={exportCsv}><Download className="size-4" /> Export</Button>
-        <Button size="sm" onClick={onGoToDirectory}><Plus className="size-4" /> New purchase order</Button>
+        {canManage && (
+          <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-4" /> New purchase order</Button>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Kpi icon={ClipboardList} label="Total POs" value={formatNumber(totals.count)} />
-        <Kpi icon={ClipboardList} label="Open POs" value={formatNumber(totals.open)} tone="brand" />
-        <Kpi icon={Wallet} label="Open value" value={formatCurrency(totals.openValue)} tone="destructive" />
+        <Kpi icon={Truck} label="Awaiting delivery" value={formatNumber(totals.awaiting)} tone="brand" />
+        <Kpi icon={Wallet} label="Unpaid" value={formatCurrency(totals.unpaidValue)} tone="destructive" />
         <Kpi icon={Wallet} label="Total ordered" value={formatCurrency(totals.value)} />
       </div>
 
@@ -235,31 +331,39 @@ function Orders({ onGoToDirectory }: { onGoToDirectory: () => void }) {
                 <th className="px-5 py-3 font-medium">Date</th>
                 <th className="px-5 py-3 text-right font-medium">Items</th>
                 <th className="px-5 py-3 text-right font-medium">Total</th>
-                <th className="px-5 py-3 font-medium">Status</th>
+                <th className="px-5 py-3 font-medium">Delivery</th>
+                <th className="px-5 py-3 font-medium">Payment</th>
               </tr>
             </thead>
             <tbody>
               {all.map((p) => {
                 const isOpen = expanded === p.id;
+                const d = deliveryState(p);
                 return (
                   <Fragment key={p.id}>
                     <tr onClick={() => setExpanded(isOpen ? null : p.id)} className="cursor-pointer border-b border-border/60 hover:bg-muted/40">
-                      <td className="px-5 py-3 font-medium">
+                      <td className="whitespace-nowrap px-5 py-3 font-medium">
                         <span className="inline-flex items-center gap-1">
                           <ChevronRight className={cn("size-4 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
                           {p.id}
                         </span>
                       </td>
                       <td className="px-5 py-3 text-muted-foreground">{p.supplierName}</td>
-                      <td className="px-5 py-3 text-muted-foreground">{p.date}</td>
+                      <td className="whitespace-nowrap px-5 py-3 text-muted-foreground">{formatDay(p.date)}</td>
                       <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{p.lines.length}</td>
-                      <td className="px-5 py-3 text-right font-medium tabular-nums">{formatCurrency(p.total)}</td>
+                      <td className="whitespace-nowrap px-5 py-3 text-right font-medium tabular-nums">{formatCurrency(p.total)}</td>
+                      <td className="whitespace-nowrap px-5 py-3">
+                        <Badge variant={d.variant}>{d.label}</Badge>
+                        {d.note && <span className="ml-2 text-xs text-muted-foreground">{d.note}</span>}
+                      </td>
                       <td className="px-5 py-3"><Badge variant={payState(p).variant}>{payState(p).label}</Badge></td>
                     </tr>
                     {isOpen && (
                       <tr className="border-b border-border/60 bg-muted/20">
-                        <td colSpan={6} className="px-5 py-3">
+                        <td colSpan={7} className="space-y-3 px-5 py-3">
+                          <OrderDetails order={p} />
                           <LineItems order={p} />
+                          <OrderActions supplierId={p.supplierId} supplierName={p.supplierName} order={p} />
                         </td>
                       </tr>
                     )}
@@ -267,12 +371,14 @@ function Orders({ onGoToDirectory }: { onGoToDirectory: () => void }) {
                 );
               })}
               {all.length === 0 && (
-                <tr><td colSpan={6} className="px-5 py-12 text-center text-muted-foreground">No purchase orders yet.</td></tr>
+                <tr><td colSpan={7} className="px-5 py-12 text-center text-muted-foreground">No purchase orders yet.</td></tr>
               )}
             </tbody>
           </table>
         </div>
       </Card>
+
+      <PurchaseOrderDrawer open={creating} onClose={() => setCreating(false)} onPlaced={(id) => setExpanded(id)} />
     </div>
   );
 }
@@ -426,235 +532,158 @@ function Labeled({ label, children, required }: { label: string; children: React
 /* ---------------- Supplier detail: payment + new order ---------------- */
 
 
-function SupplierDrawer({ supplierId, onClose }: { supplierId: string | null; onClose: () => void }) {
+function SupplierDrawer({
+  supplierId,
+  onClose,
+  onNewOrder,
+}: {
+  supplierId: string | null;
+  onClose: () => void;
+  onNewOrder: (supplierId: string) => void;
+}) {
   const supplier = useSuppliersStore((s) => s.suppliers.find((x) => x.id === supplierId) ?? null);
   const orders = useSuppliersStore((s) => (supplierId ? s.orders[supplierId] ?? EMPTY_ORDERS : EMPTY_ORDERS));
   const payments = useSuppliersStore((s) => (supplierId ? s.payments[supplierId] ?? EMPTY_PAYMENTS : EMPTY_PAYMENTS));
   const recordPayment = useSuppliersStore((s) => s.recordPayment);
-  const createOrder = useSuppliersStore((s) => s.createOrder);
   const notify = useNotificationsStore((s) => s.add);
   const products = useProductsStore((s) => s.products);
+  const canManage = useCanManage();
 
   const linkedProducts = useMemo(
     () => (supplier ? products.filter((p) => supplier.categories.includes(p.category)) : []),
     [supplier, products]
   );
 
-  const [mode, setMode] = useState<"view" | "order">("view");
-  const [pick, setPick] = useState("");
-  const [lines, setLines] = useState<OrderLine[]>([]);
-
-  useEffect(() => {
-    setMode("view");
-    setPick("");
-    setLines([]);
-  }, [supplierId]);
-
   if (!supplier) return <Drawer open={false} onClose={onClose} title="">{null}</Drawer>;
 
   const openCount = orders.filter((o) => o.total - (o.paid ?? 0) > 0).length;
-
-  const matches = pick.trim()
-    ? products.filter((p) => p.name.toLowerCase().includes(pick.toLowerCase()) || p.sku.toLowerCase().includes(pick.toLowerCase())).slice(0, 6)
-    : [];
-
-  function addLine(productId: string) {
-    const p = products.find((x) => x.id === productId);
-    if (!p) return;
-    setLines((prev) => {
-      const found = prev.find((l) => l.productId === productId);
-      if (found) return prev.map((l) => (l.productId === productId ? { ...l, quantity: l.quantity + 1 } : l));
-      return [...prev, { productId: p.id, name: p.name, quantity: 1, unitCost: p.costPrice || 0 }];
-    });
-    setPick("");
-  }
-  const orderTotal = lines.reduce((s, l) => s + l.quantity * l.unitCost, 0);
-
-  function placeOrder() {
-    if (lines.length === 0) return;
-    const total = orderTotal;
-    createOrder(supplier!.id, lines);
-    setLines([]);
-    setMode("view");
-    notify({
-      kind: "order",
-      title: "Purchase order placed",
-      body: `${supplier!.name} · ${formatCurrency(total)}`,
-      href: "/suppliers",
-    });
-  }
+  const awaiting = orders.filter((o) => o.status === "Ordered").length;
 
   return (
     <Drawer
       open={!!supplierId}
       onClose={onClose}
       title={supplier.name}
-      subtitle={mode === "order" ? "New purchase order" : supplier.contactName ? `Contact: ${supplier.contactName}` : undefined}
+      subtitle={supplier.contactName ? `Contact: ${supplier.contactName}` : undefined}
       footer={
-        mode === "view" ? (
-          <Button className="w-full" onClick={() => setMode("order")}><Plus className="size-4" /> New order</Button>
-        ) : (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">Order total</span>
-              <span className="font-semibold tabular-nums">{formatCurrency(orderTotal)}</span>
-            </div>
-            <div className="flex gap-2">
-              <Button variant="outline" className="flex-1" onClick={() => { setMode("view"); setLines([]); }}>Cancel</Button>
-              <Button className="flex-1" onClick={placeOrder} disabled={lines.length === 0}>Place order</Button>
-            </div>
-          </div>
-        )
+        canManage ? (
+          <Button className="w-full" onClick={() => onNewOrder(supplier.id)}><Plus className="size-4" /> New purchase order</Button>
+        ) : undefined
       }
     >
-      {mode === "order" ? (
-        /* -------- order builder -------- */
-        <div className="space-y-4">
-          <button onClick={() => { setMode("view"); setLines([]); }} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-            <ArrowLeft className="size-4" /> Back to supplier
-          </button>
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center gap-2">
+          {supplier.rating > 0 && <Badge variant="warning"><Star className="mr-1 size-3 fill-current" />{supplier.rating.toFixed(1)} · {supplier.onTimePct}% on time</Badge>}
+          <Badge variant={supplier.outstanding > 0 ? "destructive" : "success"}>{supplier.outstanding > 0 ? `Owed ${formatCurrency(supplier.outstanding)}` : "Settled"}</Badge>
+          {awaiting > 0 && <Badge variant="muted">{awaiting} awaiting delivery</Badge>}
+        </div>
 
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input value={pick} onChange={(e) => setPick(e.target.value)} placeholder="Search a product to add…" className="h-9 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm outline-none focus:border-brand" />
-            {matches.length > 0 && (
-              <div className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border border-border bg-card shadow-lg">
-                {matches.map((p) => (
-                  <button key={p.id} onClick={() => addLine(p.id)} className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-muted">
-                    <span><span className="font-medium">{p.name}</span> <span className="text-xs text-muted-foreground">{p.sku}</span></span>
-                    <span className="text-xs text-muted-foreground">{formatCurrency(p.costPrice)}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+        {/* Amount owed summary */}
+        <div className="rounded-lg border border-border p-4">
+          <div className="flex items-baseline justify-between">
+            <p className="text-sm font-semibold">We owe</p>
+            <p className={cn("text-xl font-bold tabular-nums", supplier.outstanding > 0 ? "text-destructive" : "text-success")}>{formatCurrency(supplier.outstanding)}</p>
           </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {openCount > 0 ? `Across ${openCount} unpaid order${openCount > 1 ? "s" : ""} — record payments per order below.` : "All orders settled."}
+          </p>
+        </div>
 
-          {lines.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
-              <Package className="size-6" /> Search and add products to build this order.
-            </div>
+        <div className="space-y-2 rounded-lg border border-border p-4 text-sm">
+          <p className="flex items-center gap-2 text-muted-foreground"><Phone className="size-4" /> {supplier.phone || "—"}</p>
+          <p className="flex items-center gap-2 text-muted-foreground"><Mail className="size-4" /> {supplier.email || "—"}</p>
+          <p className="flex items-center gap-2 text-muted-foreground"><MapPin className="size-4" /> {supplier.address || "—"}</p>
+        </div>
+
+        <div>
+          <h3 className="mb-2 text-sm font-semibold">Orders ({orders.length})</h3>
+          {orders.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No purchase orders yet.</p>
           ) : (
-            <div className="space-y-2">
-              {lines.map((l) => (
-                <div key={l.productId} className="rounded-lg border border-border p-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-sm font-medium">{l.name}</p>
-                    <button onClick={() => setLines((prev) => prev.filter((x) => x.productId !== l.productId))} className="rounded-md p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"><Trash2 className="size-4" /></button>
-                  </div>
-                  <div className="mt-2 flex items-center gap-2">
-                    <label className="text-xs text-muted-foreground">Qty</label>
-                    <input type="number" min={1} value={l.quantity} onChange={(e) => setLines((prev) => prev.map((x) => x.productId === l.productId ? { ...x, quantity: Math.max(1, Number(e.target.value)) } : x))} className="h-8 w-16 rounded-md border border-input bg-background px-2 text-sm" />
-                    <label className="ml-2 text-xs text-muted-foreground">Unit ₵</label>
-                    <input type="number" min={0} step="0.01" value={l.unitCost} onChange={(e) => setLines((prev) => prev.map((x) => x.productId === l.productId ? { ...x, unitCost: Math.max(0, Number(e.target.value)) } : x))} className="h-8 w-24 rounded-md border border-input bg-background px-2 text-sm" />
-                    <span className="ml-auto text-sm font-medium tabular-nums">{formatCurrency(l.quantity * l.unitCost)}</span>
-                  </div>
-                </div>
+            <div className="space-y-3">
+              {orders.map((o) => (
+                <OrderCard
+                  key={o.id}
+                  order={o}
+                  supplierId={supplier.id}
+                  supplierName={supplier.name}
+                  onPay={(amount) => {
+                    const applied = Math.min(amount, o.total - (o.paid ?? 0));
+                    recordPayment(supplier.id, o.id, amount);
+                    if (applied > 0) {
+                      record("/api/payments", { type: "SUPPLIER", partyName: supplier.name, reference: o.id, amount: applied });
+                      notify({
+                        kind: "payment",
+                        title: "Payment made",
+                        body: `Paid ${formatCurrency(applied)} to ${supplier.name} · ${o.id}`,
+                        href: "/suppliers",
+                      });
+                    }
+                  }}
+                />
               ))}
             </div>
           )}
-          <p className="text-xs text-muted-foreground">Placing the order adds its total to what you owe {supplier.name} and brings the quantities into stock.</p>
         </div>
-      ) : (
-        /* -------- view -------- */
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center gap-2">
-            {supplier.rating > 0 && <Badge variant="warning"><Star className="mr-1 size-3 fill-current" />{supplier.rating.toFixed(1)} · {supplier.onTimePct}% on time</Badge>}
-            <Badge variant={supplier.outstanding > 0 ? "destructive" : "success"}>{supplier.outstanding > 0 ? `Owed ${formatCurrency(supplier.outstanding)}` : "Settled"}</Badge>
-          </div>
 
-          {/* Amount owed summary */}
-          <div className="rounded-lg border border-border p-4">
-            <div className="flex items-baseline justify-between">
-              <p className="text-sm font-semibold">We owe</p>
-              <p className={cn("text-xl font-bold tabular-nums", supplier.outstanding > 0 ? "text-destructive" : "text-success")}>{formatCurrency(supplier.outstanding)}</p>
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {openCount > 0 ? `Across ${openCount} open order${openCount > 1 ? "s" : ""} — record payments per order below.` : "All orders settled."}
-            </p>
-          </div>
-
-          <div className="space-y-2 rounded-lg border border-border p-4 text-sm">
-            <p className="flex items-center gap-2 text-muted-foreground"><Phone className="size-4" /> {supplier.phone || "—"}</p>
-            <p className="flex items-center gap-2 text-muted-foreground"><Mail className="size-4" /> {supplier.email || "—"}</p>
-            <p className="flex items-center gap-2 text-muted-foreground"><MapPin className="size-4" /> {supplier.address || "—"}</p>
-          </div>
-
+        {payments.length > 0 && (
           <div>
-            <h3 className="mb-2 text-sm font-semibold">Orders ({orders.length})</h3>
-            {orders.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No purchase orders yet.</p>
-            ) : (
-              <div className="space-y-3">
-                {orders.map((o) => (
-                  <OrderCard
-                    key={o.id}
-                    order={o}
-                    onPay={(amount) => {
-                      const applied = Math.min(amount, o.total - (o.paid ?? 0));
-                      recordPayment(supplier.id, o.id, amount);
-                      if (applied > 0) {
-                        notify({
-                          kind: "payment",
-                          title: "Payment made",
-                          body: `Paid ${formatCurrency(applied)} to ${supplier.name} · ${o.id}`,
-                          href: "/suppliers",
-                        });
-                      }
-                    }}
-                  />
-                ))}
-              </div>
-            )}
+            <h3 className="mb-2 text-sm font-semibold">Payments made</h3>
+            <div className="overflow-hidden rounded-lg border border-border">
+              <table className="w-full text-sm">
+                <tbody>
+                  {payments.map((p) => (
+                    <tr key={p.id} className="border-b border-border/60 last:border-0">
+                      <td className="px-3 py-2 text-muted-foreground">{formatDay(p.date)}</td>
+                      <td className="px-3 py-2 text-xs text-muted-foreground">{p.orderId}</td>
+                      <td className="px-3 py-2 text-right font-medium tabular-nums text-success">−{formatCurrency(p.amount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
+        )}
 
-          {payments.length > 0 && (
-            <div>
-              <h3 className="mb-2 text-sm font-semibold">Payments made</h3>
-              <div className="overflow-hidden rounded-lg border border-border">
-                <table className="w-full text-sm">
-                  <tbody>
-                    {payments.map((p) => (
-                      <tr key={p.id} className="border-b border-border/60 last:border-0">
-                        <td className="px-3 py-2 text-muted-foreground">{p.date}</td>
-                        <td className="px-3 py-2 text-xs text-muted-foreground">{p.orderId}</td>
-                        <td className="px-3 py-2 text-right font-medium tabular-nums text-success">−{formatCurrency(p.amount)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+        <div>
+          <h3 className="mb-2 text-sm font-semibold">Products supplied ({linkedProducts.length})</h3>
+          {linkedProducts.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No products linked yet.</p>
+          ) : (
+            <div className="overflow-hidden rounded-lg border border-border">
+              <table className="w-full text-sm">
+                <tbody>
+                  {linkedProducts.slice(0, 8).map((p) => (
+                    <tr key={p.id} className="border-b border-border/60 last:border-0">
+                      <td className="px-3 py-2"><p className="font-medium">{p.name}</p><p className="text-xs text-muted-foreground">{p.sku} · {p.category}</p></td>
+                      <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{p.quantity} in stock</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {linkedProducts.length > 8 && <p className="px-3 py-2 text-xs text-muted-foreground">+{linkedProducts.length - 8} more</p>}
             </div>
           )}
-
-          <div>
-            <h3 className="mb-2 text-sm font-semibold">Products supplied ({linkedProducts.length})</h3>
-            {linkedProducts.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">No products linked yet.</p>
-            ) : (
-              <div className="overflow-hidden rounded-lg border border-border">
-                <table className="w-full text-sm">
-                  <tbody>
-                    {linkedProducts.slice(0, 8).map((p) => (
-                      <tr key={p.id} className="border-b border-border/60 last:border-0">
-                        <td className="px-3 py-2"><p className="font-medium">{p.name}</p><p className="text-xs text-muted-foreground">{p.sku} · {p.category}</p></td>
-                        <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{p.quantity} in stock</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {linkedProducts.length > 8 && <p className="px-3 py-2 text-xs text-muted-foreground">+{linkedProducts.length - 8} more</p>}
-              </div>
-            )}
-          </div>
         </div>
-      )}
+      </div>
     </Drawer>
   );
 }
 
-function OrderCard({ order, onPay }: { order: SupplierOrder; onPay: (amount: number) => void }) {
+function OrderCard({
+  order,
+  supplierId,
+  supplierName,
+  onPay,
+}: {
+  order: SupplierOrder;
+  supplierId: string;
+  supplierName: string;
+  onPay: (amount: number) => void;
+}) {
   const remaining = order.total - (order.paid ?? 0);
   const st = payState(order);
+  const d = deliveryState(order);
   const [amount, setAmount] = useState("");
 
   function submit(v: number) {
@@ -663,16 +692,21 @@ function OrderCard({ order, onPay }: { order: SupplierOrder; onPay: (amount: num
 
   return (
     <div className="rounded-lg border border-border">
-      <div className="flex items-center justify-between border-b border-border px-3 py-2">
+      <div className="flex items-start justify-between gap-2 border-b border-border px-3 py-2">
         <div>
           <p className="text-sm font-medium">{order.id}</p>
-          <p className="text-xs text-muted-foreground">{order.date} · {order.lines.length} products</p>
+          <p className="text-xs text-muted-foreground">{formatDay(order.date)} · {order.lines.length} product{order.lines.length === 1 ? "" : "s"}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <Badge variant={d.variant}>{d.label}</Badge>
           <Badge variant={st.variant}>{st.label}</Badge>
           <span className="text-sm font-semibold tabular-nums">{formatCurrency(order.total)}</span>
         </div>
       </div>
+
+      {(order.reference || order.notes || order.expectedDate || order.receivedDate) && (
+        <div className="border-b border-border/60 px-3 py-2"><OrderDetails order={order} /></div>
+      )}
 
       <table className="w-full text-sm">
         <tbody>
@@ -685,6 +719,12 @@ function OrderCard({ order, onPay }: { order: SupplierOrder; onPay: (amount: num
           ))}
         </tbody>
       </table>
+
+      {order.status === "Ordered" && (
+        <div className="border-t border-border px-3 py-2">
+          <OrderActions supplierId={supplierId} supplierName={supplierName} order={order} />
+        </div>
+      )}
 
       <div className="border-t border-border px-3 py-2">
         {remaining <= 0 ? (
