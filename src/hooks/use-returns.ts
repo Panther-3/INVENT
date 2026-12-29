@@ -2,11 +2,12 @@
 
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useCustomers } from "@/hooks/use-accounts";
 import { useLive } from "@/hooks/use-finance";
 import { useUnsent } from "@/hooks/use-unsent";
 import type { DateRange } from "@/lib/date-range";
 import { getJson } from "@/lib/http";
-import type { QueueItem } from "@/lib/offline/queue";
+import { queueItems, type QueueItem } from "@/lib/offline/queue";
 import { sameReceipt, type ReturnLine, type ReturnRecord } from "@/lib/returns";
 import { useAuthStore } from "@/store/auth-store";
 
@@ -60,17 +61,36 @@ export function useReturns(range: DateRange) {
   return { ...query, returns };
 }
 
-/** Earlier returns against the same receipt: from the server, and any still waiting here. */
-export function useReturnsFor(reference: string, listed: ReturnRecord[]) {
+/** The customer a receipt was sold to, and what they owe. */
+export interface Buyer {
+  id: string;
+  name: string;
+  owes: number;
+}
+
+/** What is known about a receipt: earlier returns against it, and who bought it if they have an account. */
+export function useReceipt(reference: string, listed: ReturnRecord[]) {
   const userId = useAuthStore((s) => s.user?.id);
   const typed = reference.trim();
   const { data } = useQuery({
     queryKey: ["receipt-returns", typed.toUpperCase()],
-    queryFn: () => load({ reference: typed }),
+    queryFn: () => getJson<{ returns: ReturnRecord[]; buyer: Buyer | null }>(`/api/returns?${new URLSearchParams({ reference: typed })}`),
     enabled: !!userId && typed.length >= 4,
     staleTime: 0,
   });
+  const customers = useCustomers().data;
   const found = new Map<string, ReturnRecord>();
-  for (const r of [...listed, ...(data ?? [])]) if (sameReceipt(r.reference, typed)) found.set(r.id, r);
-  return [...found.values()];
+  for (const r of [...listed, ...(data?.returns ?? [])]) if (sameReceipt(r.reference, typed)) found.set(r.id, r);
+
+  let buyer = data?.buyer ?? null;
+  if (!buyer && typed) {
+    // Sold on this till and not sent yet.
+    const sold = queueItems().find((i) => i.type === "sale" && i.payload.customer && sameReceipt(String(i.payload.reference), typed));
+    const c = sold?.payload.customer as { id: string; name: string } | undefined;
+    if (c) buyer = { id: c.id, name: c.name, owes: 0 };
+  }
+  // The list also has this device's unsent changes in it.
+  const account = buyer && customers?.find((c) => c.id === buyer!.id);
+  if (buyer && account) buyer = { ...buyer, owes: account.creditBalance };
+  return { earlier: [...found.values()], buyer };
 }

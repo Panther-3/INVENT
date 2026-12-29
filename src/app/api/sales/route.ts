@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { dbFail, readRange, requireAny } from "@/lib/api";
+import { PAYMENTS, paidOn } from "@/lib/sales-server";
 import { applyDirect } from "@/lib/sync-server";
-
-const METHOD_LABEL = { CASH: "Cash", MOBILE_MONEY: "Mobile Money", CARD: "Card", SPLIT: "Split" } as const;
 
 /** Record one sale (see lib/sync-server.ts for the rules). */
 export const POST = (req: Request) => applyDirect(req, "sale");
@@ -23,18 +22,18 @@ export async function GET(req: Request) {
         createdAt: { gte: range.from, lte: range.to },
       },
       orderBy: { createdAt: "desc" },
-      include: { items: true, payments: { take: 1 } },
+      include: { items: true, payments: PAYMENTS, customer: { select: { name: true } } },
     });
     return NextResponse.json({
       sales: sales.map((s) => ({
         id: s.id,
         reference: s.reference,
         dateTime: s.createdAt.toISOString(),
-        method: s.payments[0] ? METHOD_LABEL[s.payments[0].method] : "—",
         subtotal: Number(s.subtotal),
         discount: Number(s.discount),
         tax: Number(s.tax),
-        total: Number(s.total),
+        ...paidOn(s),
+        customer: s.customer?.name ?? null,
         itemCount: s.items.reduce((a, i) => a + i.quantity, 0),
         lines: s.items.map((i) => ({ name: i.name, quantity: i.quantity, unitPrice: Number(i.unitPrice) })),
       })),

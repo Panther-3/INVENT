@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { useEffect, Fragment, useMemo, useState } from "react";
 import {
   AlertTriangle, Undo2, Plus, X, Search, Trash2, Package, PackageCheck, Download, ChevronRight,
 } from "lucide-react";
@@ -14,7 +14,7 @@ import { useNotificationsStore } from "@/store/notifications-store";
 import { enqueue, flushQueue, queueChanged } from "@/lib/offline/sync";
 import { DateRangeFilter } from "@/components/shared/date-range-filter";
 import { QueryState } from "@/components/shared/query-state";
-import { useReturns, useReturnsFor } from "@/hooks/use-returns";
+import { useReceipt, useReturns } from "@/hooks/use-returns";
 import { DEFAULT_FILTER, resolveRange, toInputValue } from "@/lib/date-range";
 import {
   RETURN_REASONS,
@@ -204,7 +204,16 @@ function NewReturnDrawer({ open, onClose, listed }: { open: boolean; onClose: ()
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [receipt, setReceipt] = useState(""); // the receipt number once it has been typed in full
-  const earlier = useReturnsFor(open ? receipt : "", listed);
+  const { earlier, buyer } = useReceipt(open ? receipt : "", listed);
+  const owes = (buyer?.owes ?? 0) > 0;
+  const buyerId = buyer?.id;
+  const buyerName = buyer?.name;
+  // Goods bought on credit weren't paid for, so the refund comes off the debt unless changed.
+  useEffect(() => {
+    if (!buyerId) return;
+    setCustomer(buyerName ?? "");
+    if (owes) setMethod("Store credit");
+  }, [buyerId, buyerName, owes]);
 
   const matches = pick.trim()
     ? products.filter((p) => p.name.toLowerCase().includes(pick.toLowerCase()) || p.sku.toLowerCase().includes(pick.toLowerCase())).slice(0, 6)
@@ -235,6 +244,7 @@ function NewReturnDrawer({ open, onClose, listed }: { open: boolean; onClose: ()
       enqueue("return", {
         reference: reference.trim() || undefined,
         customerName: customer.trim() || undefined,
+        customerId: method === "Store credit" ? buyer?.id : undefined, // for this device's own figures
         method,
         items: returned.map((l) => {
           const product = products.find((p) => p.id === l.productId);
@@ -331,6 +341,18 @@ function NewReturnDrawer({ open, onClose, listed }: { open: boolean; onClose: ()
               </button>
             ))}
           </div>
+          {buyer && owes && (
+            <span className={cn("block text-xs", method === "Store credit" ? "text-muted-foreground" : "text-warning")}>
+              {method === "Store credit"
+                ? `Comes off the ${formatCurrency(buyer.owes)} ${buyer.name} owes. No money is handed over.`
+                : `${buyer.name} still owes ${formatCurrency(buyer.owes)}. Choose Store credit to take this off it instead of paying money out.`}
+            </span>
+          )}
+          {!buyer && method === "Store credit" && (
+            <span className="block text-xs text-warning">
+              Only a receipt sold to a named customer changes what they owe. This refund won&apos;t be on anyone&apos;s account.
+            </span>
+          )}
         </label>
 
         {/* Product picker */}

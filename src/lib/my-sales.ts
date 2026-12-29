@@ -4,9 +4,10 @@ export interface MySale {
   id: string;
   reference: string;
   at: string; // ISO
-  method: string;
+  method: string | null; // how the paid part was paid
   itemCount: number;
   total: number; // tax included, as on the receipt
+  paid?: number; // the rest went on the customer's account; missing in older saved figures
 }
 
 export interface MySalesData {

@@ -4,22 +4,33 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/store/auth-store";
 import { can } from "@/lib/permissions";
 import { getJson } from "@/lib/http";
-import type { DocumentInfo } from "@/lib/documents";
+import type { DocumentInfo, DocumentList } from "@/lib/documents";
 
 export const documentsQuery = (userId?: string) => ({
-  queryKey: ["documents", userId],
-  queryFn: () => getJson<{ documents: DocumentInfo[] }>("/api/documents").then((d) => d.documents),
+  queryKey: ["documents", "list", userId],
+  queryFn: () => getJson<DocumentList>("/api/documents"),
 });
 
-/** The business's documents, refreshed every 30 seconds and when the window regains focus. */
+/** The business's documents, refreshed every 30 seconds (sooner while old receipts are being made) and on focus. */
 export function useDocuments() {
   const user = useAuthStore((s) => s.user);
   return useQuery({
     ...documentsQuery(user?.id),
     enabled: can(user?.role, "documents:view"),
     staleTime: 0,
-    refetchInterval: 30_000,
+    refetchInterval: (q) => (q.state.data?.preparing ? 1_000 : 30_000),
     refetchOnWindowFocus: true,
+  });
+}
+
+/** Saved receipts too old to be in the list, found by name or by who made them. */
+export function useOlderReceipts(search: string, enabled: boolean) {
+  const user = useAuthStore((s) => s.user);
+  return useQuery({
+    queryKey: ["documents", "search", `for:${user?.id}`, search],
+    queryFn: () => getJson<{ documents: DocumentInfo[] }>(`/api/documents?q=${encodeURIComponent(search)}`).then((d) => d.documents),
+    enabled: enabled && search.length >= 2 && can(user?.role, "documents:view"),
+    staleTime: 30_000,
   });
 }
 

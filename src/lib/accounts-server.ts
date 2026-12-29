@@ -3,13 +3,17 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { round2 } from "@/lib/api";
-import type {
-  CustomerAccount,
-  OrderLine,
-  SupplierAccount,
-  SupplierOrder,
-  SupplierPayment,
-  SuppliersData,
+import { onCredit } from "@/lib/sales";
+import { PAYMENTS, paidOn } from "@/lib/sales-server";
+import {
+  statementOf,
+  type CustomerAccount,
+  type OrderLine,
+  type StatementLine,
+  type SupplierAccount,
+  type SupplierOrder,
+  type SupplierPayment,
+  type SuppliersData,
 } from "@/lib/accounts";
 
 type Db = Prisma.TransactionClient | typeof prisma;
@@ -19,10 +23,17 @@ export const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0,
 
 // --- Customers ---------------------------------------------------------------
 
-/** Balances, spend and order counts for a business's customers (or one of them). */
+/**
+ * Balances, spend and order counts for a business's customers (or one of them).
+ *
+ * What someone owes is never stored. It is their opening balance, plus the unpaid
+ * part of every sale made to them, less their payments, less goods they returned
+ * for store credit.
+ */
 export async function customerAccounts(businessId: string, id?: string, db: Db = prisma): Promise<CustomerAccount[]> {
   const where = { businessId, ...(id ? { id } : {}) };
-  const [customers, paid, sales] = await Promise.all([
+  const only = id ?? null;
+  const [customers, paid, sales, credit, returned] = await Promise.all([
     db.customer.findMany({ where, orderBy: { name: "asc" } }),
     db.accountPayment.groupBy({
       by: ["customerId"],
@@ -35,13 +46,31 @@ export async function customerAccounts(businessId: string, id?: string, db: Db =
       _sum: { total: true },
       _count: { _all: true },
     }),
+    db.$queryRaw<{ id: string; amount: number }[]>`
+      SELECT s."customerId" AS id, sum(s."total" - coalesce(p.paid, 0))::float8 AS amount
+      FROM "Sale" s
+      LEFT JOIN LATERAL (SELECT sum(y."amount") AS paid FROM "Payment" y WHERE y."saleId" = s."id") p ON true
+      WHERE s."businessId" = ${businessId} AND s."status" = 'COMPLETED' AND s."customerId" IS NOT NULL
+        AND (${only}::text IS NULL OR s."customerId" = ${only}::text)
+      GROUP BY 1`,
+    db.$queryRaw<{ id: string; amount: number }[]>`
+      SELECT s."customerId" AS id, sum(r."refundTotal")::float8 AS amount
+      FROM "SaleReturn" r
+      JOIN "Sale" s ON s."businessId" = r."businessId"
+       AND upper(s."reference") = upper(regexp_replace(r."reference", '\\s', '', 'g'))
+      WHERE r."businessId" = ${businessId} AND r."method" = 'Store credit' AND s."customerId" IS NOT NULL
+        AND (${only}::text IS NULL OR s."customerId" = ${only}::text)
+      GROUP BY 1`,
   ]);
   const paidBy = new Map(paid.map((p) => [p.customerId, n(p._sum.amount)]));
   const salesBy = new Map(sales.map((s) => [s.customerId, s]));
+  const creditBy = new Map(credit.map((c) => [c.id, c.amount]));
+  const returnedBy = new Map(returned.map((r) => [r.id, r.amount]));
 
   return customers.map((c) => {
     const collected = paidBy.get(c.id) ?? 0;
     const s = salesBy.get(c.id);
+    const balance = round2(n(c.openingBalance) + (creditBy.get(c.id) ?? 0) - collected - (returnedBy.get(c.id) ?? 0));
     return {
       id: c.id,
       name: c.name,
@@ -49,10 +78,55 @@ export async function customerAccounts(businessId: string, id?: string, db: Db =
       email: c.email ?? "",
       totalSpent: round2(n(c.openingSpent) + n(s?._sum.total)),
       orders: c.openingOrders + (s?._count._all ?? 0),
-      creditBalance: Math.max(0, round2(n(c.openingBalance) - collected)),
+      creditBalance: Math.max(0, balance),
+      balance,
       collected: round2(collected),
     };
   });
+}
+
+/** The dated lines that make up what one customer owes. They add up to their balance. */
+export const customerStatement = async (businessId: string, id: string) =>
+  statementOf((await customerEvents(businessId, id)).map(({ date, label, amount }) => ({ date, label, amount })));
+
+/** Everything that ever changed what a customer owes, oldest first. `id` is the sale's, payment's or return's. */
+export async function customerEvents(businessId: string, id: string, db: Db = prisma): Promise<(StatementLine & { id?: string })[]> {
+  const [customer, sales, payments, returned] = await Promise.all([
+    db.customer.findFirst({ where: { id, businessId }, select: { openingBalance: true } }),
+    db.sale.findMany({
+      where: { businessId, customerId: id, status: "COMPLETED" },
+      select: { id: true, reference: true, createdAt: true, total: true, customerId: true, payments: PAYMENTS },
+    }),
+    db.accountPayment.findMany({
+      where: { businessId, type: "CUSTOMER", customerId: id },
+      select: { id: true, createdAt: true, amount: true, method: true },
+    }),
+    db.$queryRaw<{ id: string; at: Date; reference: string; amount: number }[]>`
+      SELECT r."id", r."createdAt" AS at, s."reference", r."refundTotal"::float8 AS amount
+      FROM "SaleReturn" r
+      JOIN "Sale" s ON s."businessId" = r."businessId"
+       AND upper(s."reference") = upper(regexp_replace(r."reference", '\\s', '', 'g'))
+      WHERE r."businessId" = ${businessId} AND r."method" = 'Store credit' AND s."customerId" = ${id}`,
+  ]);
+  if (!customer) return [];
+  const events: (StatementLine & { id?: string })[] = [
+    ...sales.flatMap((s) => {
+      const { total, paid } = paidOn(s);
+      const amount = onCredit(total, paid);
+      return amount > 0 ? [{ id: s.id, date: s.createdAt.toISOString(), label: `Receipt ${s.reference}`, amount }] : [];
+    }),
+    ...payments.map((p) => ({
+      id: p.id,
+      date: p.createdAt.toISOString(),
+      label: p.method ? `Payment, ${p.method}` : "Payment",
+      amount: -Number(p.amount),
+    })),
+    ...returned.map((r) => ({ id: r.id, date: r.at.toISOString(), label: `Returned goods, ${r.reference}`, amount: -r.amount })),
+  ].sort((a, b) => a.date!.localeCompare(b.date!));
+  const opening = n(customer.openingBalance);
+  // Brought in when the customer was set up, so it comes before everything else.
+  if (opening > 0) events.unshift({ date: null, label: "Balance brought forward", amount: opening });
+  return events;
 }
 
 /** Lock one customer's row for the rest of the transaction, so two payments can't both use the same balance. */

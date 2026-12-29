@@ -1,5 +1,11 @@
 // Server-side helpers for documents (used by the API routes only).
-import { DOCUMENT_CATEGORIES, type DocumentCategory, type DocumentInfo } from "@/lib/documents";
+import { DOCUMENT_CATEGORIES, folderLimit, type DocumentCategory, type DocumentInfo } from "@/lib/documents";
+
+/** Limits a document query to the folders a role may open. */
+export function inFolders(role: string): { category?: { in: DocumentCategory[] } } {
+  const only = folderLimit(role);
+  return only ? { category: { in: [...only] } } : {};
+}
 
 export const listSelect = {
   id: true,

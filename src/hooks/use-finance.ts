@@ -12,11 +12,13 @@ export interface DbSale {
   id: string;
   reference: string;
   dateTime: string;
-  method: string;
+  method: string | null;
   subtotal: number;
   discount: number;
   tax: number;
   total: number;
+  paid?: number; // missing in figures saved by an older version: fully paid
+  customer?: string | null;
   itemCount: number;
   lines: { name: string; quantity: number; unitPrice: number }[];
 }

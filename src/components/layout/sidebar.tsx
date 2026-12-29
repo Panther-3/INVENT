@@ -55,7 +55,7 @@ export function Sidebar() {
 
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-64 flex-col bg-sidebar text-sidebar-foreground transition-all duration-200 lg:static lg:translate-x-0",
+          "fixed inset-y-0 left-0 z-40 flex w-64 flex-col bg-sidebar text-sidebar-foreground transition-all duration-200 print:hidden lg:static lg:translate-x-0",
           sidebarOpen ? "translate-x-0" : "-translate-x-full",
           // Collapse to an icon rail on desktop only.
           collapsed ? "lg:w-16" : "lg:w-64"

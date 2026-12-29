@@ -4,9 +4,11 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { dbFail, errorCode, fail, recordedAt, requireUser, round2 } from "@/lib/api";
+import { customerAccounts, lockCustomer } from "@/lib/accounts-server";
 import { EXPENSE_CATEGORIES } from "@/lib/finance";
 import { can, type Permission } from "@/lib/permissions";
 import { createOrder, orderSchema, paidOnOrder, lockOrder, receiveOrder, receiveSchema } from "@/lib/orders-server";
+import { quietly, saveBalanceReceipt, savePaymentReceipt, saveSaleReceipt } from "@/lib/receipts-server";
 import { Refused } from "@/lib/refused";
 import { moveStock, productLookup } from "@/lib/stock-server";
 import {
@@ -53,6 +55,19 @@ const saleSchema = z.object({
   method: z.enum(["Cash", "Mobile Money", "Card"]),
   tax: z.number().min(0),
   discount: z.number().min(0).default(0),
+  // Paid on the spot. Left out by older versions of the app, where it was always everything.
+  paid: z.number().min(0).optional(),
+  // The cash handed over, when it was more than the total. Only for the change on the receipt.
+  received: z.number().min(0).max(10_000_000).optional(),
+  // Who bought it. The rest of what they didn't pay goes on this customer's account.
+  customer: z
+    .object({
+      id: z.string().min(1).max(64),
+      name: z.string().trim().min(1).max(120),
+      phone: z.string().trim().max(40).optional(),
+      isNew: z.boolean().optional(), // typed in at the till, so the database may not have them yet
+    })
+    .optional(),
   items: z
     .array(
       z.object({
@@ -67,6 +82,48 @@ const saleSchema = z.object({
     .min(1)
     .max(500),
 });
+
+const digits = (v?: string | null) => (v ?? "").replace(/\D/g, "");
+
+/**
+ * The customer a sale belongs to, adding them if they were typed in at the till.
+ * Two tills can add the same person while offline: the same name with the same (or
+ * no) phone number is one customer, a different number is somebody else.
+ */
+async function saleCustomer(
+  { tx, auth, at }: Ctx,
+  c: NonNullable<z.infer<typeof saleSchema>["customer"]>
+): Promise<string> {
+  const known = await tx.customer.findFirst({ where: { id: c.id, businessId: auth.businessId }, select: { id: true } });
+  if (known) return known.id;
+  if (!c.isNew) throw new Refused("That customer no longer exists.");
+  // One new customer at a time per business, so two sales can't both add them.
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${"customer:" + auth.businessId}))::text`;
+  const namesakes = await tx.customer.findMany({
+    where: { businessId: auth.businessId, name: { startsWith: c.name, mode: "insensitive" } },
+    select: { id: true, name: true, phone: true },
+  });
+  const phone = digits(c.phone);
+  const numbered = `${c.name} (${c.phone})`.toLowerCase();
+  const same = namesakes.find(
+    (x) =>
+      (x.name.toLowerCase() === c.name.toLowerCase() && (!phone || !digits(x.phone) || digits(x.phone) === phone)) ||
+      (!!phone && x.name.toLowerCase() === numbered)
+  );
+  if (same) return same.id;
+  const taken = namesakes.some((x) => x.name.toLowerCase() === c.name.toLowerCase());
+  const created = await tx.customer.create({
+    data: {
+      id: c.id,
+      businessId: auth.businessId,
+      name: taken ? `${c.name} (${c.phone})` : c.name,
+      phone: c.phone || null,
+      createdAt: at,
+    },
+    select: { id: true },
+  });
+  return created.id;
+}
 
 /**
  * A sale has already happened in the shop by the time it arrives, so it is
@@ -100,6 +157,10 @@ async function applySale(ctx: Ctx, s: z.infer<typeof saleSchema>): Promise<Outco
   const total = round2(subtotal - discount + tax);
   if (total < 0) throw new Refused("Discount is larger than the sale");
 
+  const paid = Math.min(total, round2(s.paid ?? total));
+  if (paid < total && !s.customer) throw new Refused("A sale that isn't fully paid needs a customer.");
+  const customerId = s.customer ? await saleCustomer(ctx, s.customer) : null;
+
   // Two devices can print the same receipt number while offline. Keep both sales.
   const clash = await tx.sale.findUnique({ where: { reference: s.reference }, select: { id: true } });
   const reference = clash ? `${s.reference}-${opId.slice(-4).toUpperCase()}` : s.reference;
@@ -109,6 +170,7 @@ async function applySale(ctx: Ctx, s: z.infer<typeof saleSchema>): Promise<Outco
       id: opId,
       businessId: auth.businessId,
       cashierId: auth.sub,
+      customerId,
       reference,
       subtotal,
       discount,
@@ -116,7 +178,7 @@ async function applySale(ctx: Ctx, s: z.infer<typeof saleSchema>): Promise<Outco
       total,
       createdAt: at,
       items: { create: items },
-      payments: { create: { method: METHOD_TO_DB[s.method], amount: total, createdAt: at } },
+      ...(paid > 0 ? { payments: { create: { method: METHOD_TO_DB[s.method], amount: paid, createdAt: at } } } : {}),
     },
   });
 
@@ -210,10 +272,25 @@ const paymentSchema = z.object({
   amount: z.number().positive(),
 });
 
-/**
- * Payments queued by an older version of the app, which knew accounts by name
- * only. (Payments made now go straight to the account and need a connection.)
- */
+/** Someone added at a till can turn out to be a customer the shop already had, under another id. */
+async function mergedCustomer(tx: Tx, businessId: string, name: string) {
+  const matches = await tx.customer.findMany({
+    where: { businessId, name: { equals: name.trim(), mode: "insensitive" } }, select: { id: true }, take: 2,
+  });
+  if (matches.length !== 1) throw new Refused("That customer no longer exists.");
+  return matches[0].id;
+}
+
+const statementSchema = z.object({ customerId: z.string().min(1).max(64), partyName: z.string().min(1).max(200) });
+
+/** A receipt for an outstanding balance was printed: keep a copy of it in Documents. */
+async function applyStatement({ tx, auth, opId, at }: Ctx, s: z.infer<typeof statementSchema>): Promise<Outcome> {
+  const known = await tx.customer.findFirst({ where: { id: s.customerId, businessId: auth.businessId }, select: { id: true } });
+  const customerId = known?.id ?? (await mergedCustomer(tx, auth.businessId, s.partyName));
+  await saveBalanceReceipt(tx, { id: opId, businessId: auth.businessId, customerId, userId: auth.sub, userName: auth.name, at });
+  return {};
+}
+
 /**
  * Money already handed over, like a sale, so it is never turned away. If the
  * customer turns out to owe less by then (someone else took a payment during the
@@ -224,22 +301,23 @@ async function applyPayment({ tx, auth, opId, at }: Ctx, p: z.infer<typeof payme
   const links: { customerId?: string; supplierId?: string; purchaseOrderId?: string } = {};
   const byName = { businessId: auth.businessId, name: { equals: p.partyName.trim(), mode: "insensitive" as const } };
   if (p.type === "CUSTOMER" && p.customerId) {
+    let id = p.customerId;
     // Locked, so two payments arriving together each see the other.
-    const [row] = await tx.$queryRaw<{ id: string; owed: number }[]>`
-      SELECT "id", "openingBalance"::float8 AS owed FROM "Customer"
-      WHERE "id" = ${p.customerId} AND "businessId" = ${auth.businessId} FOR UPDATE`;
-    if (!row) throw new Refused("That customer no longer exists.");
-    links.customerId = row.id;
-    const paid = await tx.accountPayment.aggregate({ where: { customerId: row.id, type: "CUSTOMER" }, _sum: { amount: true } });
-    const extra = round2(p.amount - Math.max(0, row.owed - Number(paid._sum.amount ?? 0)));
+    if (!(await lockCustomer(tx, auth.businessId, id))) {
+      id = await mergedCustomer(tx, auth.businessId, p.partyName);
+      await lockCustomer(tx, auth.businessId, id);
+    }
+    links.customerId = id;
+    const [account] = await customerAccounts(auth.businessId, id, tx);
+    const extra = round2(p.amount - account.creditBalance);
     if (extra > 0) {
       await tx.notification.create({
         data: {
           businessId: auth.businessId,
           type: "payment",
           title: `${p.partyName} has paid too much`.slice(0, 200),
-          body: `${extra.toFixed(2)} more than they owed, on a payment ${auth.name} took offline. Give it back or agree what to do with it.`,
-          href: "/customers",
+          body: `${extra.toFixed(2)} more than they owed, on a payment ${auth.name} took offline. Give it back, or it comes off what they buy on credit next.`,
+          href: `/customers?open=${id}`,
         },
       });
     }
@@ -464,6 +542,7 @@ const HANDLERS: Record<OpType, Handler> = {
     paymentSchema,
     applyPayment
   ),
+  statement: handler("customers:view", statementSchema, applyStatement),
   "order.create": handler("suppliers:manage", orderSchema, applyOrder),
   "order.receive": handler("suppliers:manage", receiveOpSchema, applyReceive),
   "product.create": handler("inventory:manage", createSchema, applyProductCreate),
@@ -473,7 +552,7 @@ const HANDLERS: Record<OpType, Handler> = {
 
 export const opSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
-  type: z.enum(["sale", "return", "expense", "payment", "order.create", "order.receive", "product.create", "product.update", "product.delete"]),
+  type: z.enum(["sale", "return", "expense", "payment", "statement", "order.create", "order.receive", "product.create", "product.update", "product.delete"]),
   // Who made the change, when someone else is sending it from a shared computer.
   by: z.string().max(64).optional(),
   createdAt: z.string().datetime(),
@@ -531,6 +610,11 @@ export async function applyOperation(
         { maxWait: 10_000, timeout: 20_000 }
       );
       mine.forEach((id) => touched.add(id));
+      // Once the record is safe, keep its receipt. If that fails, Documents makes it later.
+      if (op.type === "sale") {
+        const { received } = op.payload as { received?: number };
+        await quietly(saveSaleReceipt(auth.businessId, op.id, received));
+      } else if (op.type === "payment") await quietly(savePaymentReceipt(auth.businessId, op.id));
       return { id: op.id, status: "applied", ...outcome };
     } catch (e) {
       if (e instanceof Refused) return { id: op.id, status: "rejected", error: e.message };

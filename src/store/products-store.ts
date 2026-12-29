@@ -35,7 +35,7 @@ type Line = { productId?: string; sku?: string; quantity: number; restock?: bool
 type Changes = Record<string, { to: FieldValue }>;
 
 function withWaiting(base: Product[], items: QueueItem[]): Product[] {
-  const waiting = items.filter((i) => !i.rejected && i.type !== "expense" && i.type !== "payment");
+  const waiting = items.filter((i) => !i.rejected && i.type !== "expense" && i.type !== "payment" && i.type !== "statement");
   if (waiting.length === 0) return base;
   let list = base.map((p) => ({ ...p }));
   const find = (r: { productId?: string; sku?: string }) =>

@@ -49,7 +49,7 @@ export function Topbar() {
   }
 
   return (
-    <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-border bg-background/80 px-4 backdrop-blur lg:px-6">
+    <header className="print:hidden sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-border bg-background/80 px-4 backdrop-blur lg:px-6">
       <button
         onClick={toggleSidebar}
         className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground lg:hidden"

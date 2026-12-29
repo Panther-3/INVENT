@@ -10,6 +10,7 @@ import { Tabs } from "@/components/ui/tabs";
 import { CashflowChart, MarginChart, type TrendPoint } from "@/components/finance/finance-charts";
 import { DateRangeFilter } from "@/components/shared/date-range-filter";
 import { QueryState } from "@/components/shared/query-state";
+import { UnsentNote } from "@/components/shared/unsent-note";
 import { useFinance } from "@/hooks/use-finance";
 import { DEFAULT_FILTER, resolveRange, toInputValue, type DateRange } from "@/lib/date-range";
 import {
@@ -63,6 +64,7 @@ export default function FinancePage() {
       <p className="text-sm text-muted-foreground">
         Showing <span className="font-medium text-foreground">{range.label}</span>
       </p>
+      <UnsentNote />
 
       {!data ? (
         <QueryState error={error} onRetry={() => void refetch()} />

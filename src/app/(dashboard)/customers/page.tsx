@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Search,
   Plus,
@@ -14,6 +15,7 @@ import {
   X,
   Loader2,
   CloudOff,
+  Printer,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -28,9 +30,12 @@ import { can } from "@/lib/permissions";
 import { useConnected } from "@/hooks/use-connected";
 import { send, ServerUnreachable } from "@/lib/http";
 import { enqueue, flushQueue, queueChanged } from "@/lib/offline/sync";
+import { onCredit } from "@/lib/sales";
+import { COMPANY_NAME } from "@/lib/brand";
+import { ReceiptModal, type Receipt } from "@/components/cart/receipt-modal";
 import { newId } from "@/lib/outbox";
-import { PAY_METHODS, type CustomerAccount } from "@/lib/accounts";
-import { formatCurrency, formatNumber, cn, downloadCSV } from "@/lib/utils";
+import { PAY_METHODS, type CustomerAccount, type CustomerPayment, type CustomerPurchase } from "@/lib/accounts";
+import { formatCurrency, formatNumber, formatPastTime, cn, downloadCSV } from "@/lib/utils";
 
 type Segment = "all" | "owing" | "settled" | "vip";
 
@@ -59,8 +64,20 @@ function inSegment(c: CustomerAccount, seg: Segment) {
   return true;
 }
 
+/** Opens the customer a notification points to (/customers?open=…). */
+function OpenFromLink({ onOpen }: { onOpen: (id: string) => void }) {
+  const id = useSearchParams().get("open");
+  const router = useRouter();
+  useEffect(() => {
+    if (!id) return;
+    onOpen(id);
+    router.replace("/customers"); // so the same link works again
+  }, [id, onOpen, router]);
+  return null;
+}
+
 export default function CustomersPage() {
-  const { data, error, refetch, isPending } = useCustomers();
+  const { data, error, refetch, isPending, dataUpdatedAt } = useCustomers();
   const customers = data ?? EMPTY;
   const refresh = useRefreshAccounts();
   const canManage = useAuthStore((s) => can(s.user?.role, "customers:manage"));
@@ -117,6 +134,9 @@ export default function CustomersPage() {
 
   return (
     <div className="space-y-6">
+      <Suspense fallback={null}>
+        <OpenFromLink onOpen={setSelectedId} />
+      </Suspense>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Credit customers</h1>
@@ -222,7 +242,10 @@ export default function CustomersPage() {
                               {c.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}
                             </div>
                             <div>
-                              <p className="font-medium">{c.name}</p>
+                              <p className="font-medium">
+                                {c.name}
+                                {c.waiting && <Badge variant="warning" className="ml-2">Waiting to send</Badge>}
+                              </p>
                               <p className="text-xs text-muted-foreground">{c.phone}</p>
                             </div>
                           </div>
@@ -263,6 +286,7 @@ export default function CustomersPage() {
       <CustomerDrawer
         customerId={selectedId}
         fallback={customers.find((c) => c.id === selectedId) ?? null}
+        listReadAt={dataUpdatedAt}
         onClose={() => setSelectedId(null)}
       />
     </div>
@@ -284,10 +308,12 @@ function Kpi({ icon: Icon, label, value, tone }: { icon: typeof Users; label: st
 function CustomerDrawer({
   customerId,
   fallback,
+  listReadAt,
   onClose,
 }: {
   customerId: string | null;
   fallback: CustomerAccount | null;
+  listReadAt: number;
   onClose: () => void;
 }) {
   const detail = useCustomer(customerId);
@@ -296,13 +322,16 @@ function CustomerDrawer({
   // The freshest figures we have: the detail once loaded, else the list row.
   const customer = detail.customer ?? fallback;
   const { payments, purchases } = detail;
+  const user = useAuthStore((s) => s.user);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const savedCopy = useRef<Receipt | null>(null); // the balance receipt already kept, so printing twice saves once
   const connected = useConnected();
   const tier = customer ? tierOf(customer.totalSpent) : null;
 
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState(PAY_METHODS[0]);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const [message, setMessage] = useState<{ text: string; error?: boolean; receipt?: Receipt } | null>(null);
   // One id per payment attempt, kept until it's saved, so a retry never pays twice.
   const pendingId = useRef<string | null>(null);
 
@@ -312,13 +341,80 @@ function CustomerDrawer({
     pendingId.current = null;
   }, [customerId]);
 
+  const seen = detail.readAt ?? listReadAt;
+  const asOf = !connected && seen ? `As known on this device at ${formatPastTime(seen)}.` : undefined;
+  const paper = (extra: Partial<Receipt> & Pick<Receipt, "title">): Receipt => ({
+    dateTime: new Date().toLocaleString("en-GB"),
+    business: user?.businessName ?? COMPANY_NAME,
+    cashier: user?.name ?? "",
+    customer: customer ? { name: customer.name, phone: customer.phone } : undefined,
+    ...extra,
+  });
+  const owedNow = customer ? customer.balance ?? customer.creditBalance : 0;
+  const paymentNumber = (id: string) => `PAY-${id.slice(-6).toUpperCase()}`;
+
+  /** What they owe today, and what it is made up of. */
+  const balanceReceipt = () =>
+    paper({
+      title: "Outstanding Balance",
+      statement: detail.statement ?? [{ date: null, label: "Balance brought forward", amount: owedNow }],
+      balance: { outstanding: owedNow, asOf },
+    });
+  /** A payment as it was just taken: what was owed, paid and is left. */
+  const freshReceipt = (id: string, paid: number, before: number) =>
+    paper({
+      title: "Payment Receipt",
+      number: paymentNumber(id),
+      method,
+      payment: { amount: paid, previous: before },
+      balance: { outstanding: Math.round((before - paid) * 100) / 100, asOf },
+    });
+  /** An earlier payment, printed again with today's balance. */
+  const oldPaymentReceipt = (p: CustomerPayment) =>
+    paper({
+      title: "Payment Receipt",
+      number: paymentNumber(p.id),
+      dateTime: new Date(p.date).toLocaleString("en-GB"),
+      cashier: p.recordedBy,
+      method: p.method ?? undefined,
+      payment: { amount: p.amount },
+      balance: { outstanding: owedNow, asOf: asOf ?? `As of ${new Date().toLocaleString("en-GB")}.` },
+    });
+  const purchaseReceipt = (h: CustomerPurchase) =>
+    paper({
+      title: "Sales Receipt",
+      number: h.reference,
+      dateTime: new Date(h.date).toLocaleString("en-GB"),
+      cashier: h.cashier,
+      method: h.paid > 0 ? h.method ?? undefined : "On credit",
+      sale: {
+        lines: h.lines, subtotal: h.subtotal, discount: h.discount, tax: h.tax, total: h.total,
+        received: h.paid, change: 0, onCredit: onCredit(h.total, h.paid),
+      },
+      balance: owedNow > 0 ? { outstanding: owedNow, asOf: asOf ?? `As of ${new Date().toLocaleString("en-GB")}.` } : undefined,
+    });
+
+  /** Printing a balance receipt keeps a copy in Documents, sent later when offline. */
+  function keepCopy() {
+    if (!customer || !receipt?.statement || savedCopy.current === receipt) return;
+    try {
+      enqueue("statement", { customerId: customer.id, partyName: customer.name });
+    } catch {
+      return; // storage full: it still prints
+    }
+    savedCopy.current = receipt;
+    queueChanged();
+    void flushQueue();
+  }
+
   async function pay(value: number) {
     if (!customer || !(value > 0) || busy) return;
     const id = (pendingId.current ??= newId());
     setBusy(true);
     setMessage(null);
     try {
-      if (!connected) return keep(id, value);
+      // Someone added at the till isn't in the database until their sale is sent.
+      if (!connected || customer.waiting) return keep(id, value);
       const res = await send<{ applied: number }>(
         "POST",
         `/api/customers/${encodeURIComponent(customer.id)}/payments`,
@@ -332,6 +428,7 @@ function CustomerDrawer({
           res.applied < value
             ? `Recorded ${formatCurrency(res.applied)} — that was all ${customer.name} still owed.`
             : `Recorded ${formatCurrency(res.applied)}.`,
+        receipt: freshReceipt(id, res.applied, Math.max(customer.creditBalance, res.applied)),
       });
       notify({ kind: "payment", title: "Payment received", body: `${customer.name} paid ${formatCurrency(res.applied)}`, href: "/customers" });
     } catch (e) {
@@ -362,11 +459,15 @@ function CustomerDrawer({
     queueChanged();
     void flushQueue();
     setAmount("");
-    setMessage({ text: `Recorded ${formatCurrency(taken)}. It's saved on this device and sent when the connection returns.` });
+    setMessage({
+      text: `Recorded ${formatCurrency(taken)}. It's saved on this device and sent when the connection returns.`,
+      receipt: freshReceipt(id, taken, customer.creditBalance),
+    });
     notify({ kind: "payment", title: "Payment received", body: `${customer.name} paid ${formatCurrency(taken)}`, href: "/customers" });
   }
 
   return (
+    <>
     <Drawer
       open={!!customer}
       onClose={onClose}
@@ -427,7 +528,24 @@ function CustomerDrawer({
               </div>
             )}
             {message && (
-              <p className={cn("mt-2 text-xs", message.error ? "text-destructive" : "text-success")}>{message.text}</p>
+              <p className={cn("mt-2 text-xs", message.error ? "text-destructive" : "text-success")}>
+                {message.text}{" "}
+                {message.receipt && (
+                  <button onClick={() => setReceipt(message.receipt!)} className="font-medium text-brand underline underline-offset-2">
+                    Print receipt
+                  </button>
+                )}
+              </p>
+            )}
+            {customer.creditBalance > 0 && (
+              <Button variant="outline" size="sm" className="mt-3 w-full" onClick={() => setReceipt(balanceReceipt())}>
+                <Printer className="size-4" /> Receipt for the outstanding balance
+              </Button>
+            )}
+            {owedNow < 0 && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                They have paid {formatCurrency(-owedNow)} in advance. It comes off what they buy on credit next.
+              </p>
             )}
           </div>
 
@@ -460,6 +578,7 @@ function CustomerDrawer({
                               {p.waiting && <Badge variant="warning" className="mt-1">Waiting to send</Badge>}
                             </td>
                             <td className="px-3 py-2 text-right font-medium tabular-nums text-success">+{formatCurrency(p.amount)}</td>
+                            <PrintCell label={`Print receipt for ${formatCurrency(p.amount)}`} onClick={() => setReceipt(oldPaymentReceipt(p))} />
                           </tr>
                         ))}
                       </tbody>
@@ -483,8 +602,15 @@ function CustomerDrawer({
                             <td className="px-3 py-2">
                               <p className="font-medium">{h.reference}</p>
                               <p className="text-xs text-muted-foreground">{when(h.date)} · {h.items} items</p>
+                              {h.waiting && <Badge variant="warning" className="mt-1">Waiting to send</Badge>}
                             </td>
-                            <td className="px-3 py-2 text-right font-medium tabular-nums">{formatCurrency(h.total)}</td>
+                            <td className="px-3 py-2 text-right font-medium tabular-nums">
+                              {formatCurrency(h.total)}
+                              {onCredit(h.total, h.paid ?? h.total) > 0 && (
+                                <p className="text-xs font-normal text-destructive">{formatCurrency(onCredit(h.total, h.paid))} on credit</p>
+                              )}
+                            </td>
+                            {h.lines && <PrintCell label={`Print receipt ${h.reference}`} onClick={() => setReceipt(purchaseReceipt(h))} />}
                           </tr>
                         ))}
                       </tbody>
@@ -496,6 +622,18 @@ function CustomerDrawer({
         </div>
       )}
     </Drawer>
+    {receipt && <ReceiptModal receipt={receipt} onClose={() => setReceipt(null)} onPrint={keepCopy} closeLabel="Close" />}
+    </>
+  );
+}
+
+function PrintCell({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <td className="w-10 py-2 pr-2 text-right">
+      <button onClick={onClick} aria-label={label} title={label} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+        <Printer className="size-4" />
+      </button>
+    </td>
   );
 }
 

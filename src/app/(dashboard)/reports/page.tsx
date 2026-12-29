@@ -16,8 +16,10 @@ import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/ui/tabs";
 import { DateRangeFilter } from "@/components/shared/date-range-filter";
 import { QueryState } from "@/components/shared/query-state";
+import { UnsentNote } from "@/components/shared/unsent-note";
 import { useFinance, useSales, type DbSale } from "@/hooks/use-finance";
 import { DEFAULT_FILTER, parseDay, resolveRange, toInputValue } from "@/lib/date-range";
+import { onCredit, paidHow } from "@/lib/sales";
 import { formatPct, pnlLines, profit, type FinanceData } from "@/lib/finance";
 import { useProductsStore } from "@/store/products-store";
 import { useBusinessStore } from "@/store/business-store";
@@ -89,10 +91,13 @@ function buildSales(inRange: DbSale[]): ReportData {
         minute: "2-digit",
       }),
       s.reference,
-      s.method,
+      paidHow(s.method, s.total, s.paid ?? s.total),
+      s.customer ?? "—",
       s.itemCount,
       Number(s.total.toFixed(2)),
+      onCredit(s.total, s.paid ?? s.total),
     ]);
+  const creditSales = inRange.reduce((a, s) => a + onCredit(s.total, s.paid ?? s.total), 0);
 
   return {
     kpis: [
@@ -105,10 +110,10 @@ function buildSales(inRange: DbSale[]): ReportData {
       {
         key: "transactions",
         title: "Sales — every transaction in the period",
-        headers: ["Date / time", "Receipt", "Method", "Items", "Amount (incl. tax)"],
+        headers: ["Date / time", "Receipt", "Method", "Customer", "Items", "Amount (incl. tax)", "Sold on credit"],
         rows: txnRows,
-        footer: ["Total", "", "", items, Number(totalSales.toFixed(2))],
-        money: [4],
+        footer: ["Total", "", "", "", items, Number(totalSales.toFixed(2)), Number(creditSales.toFixed(2))],
+        money: [5, 6],
         empty: "No sales recorded in this period.",
       },
       {
@@ -343,6 +348,7 @@ export default function ReportsPage() {
         </p>
       </div>
 
+      <UnsentNote />
       {!data ? (
         <QueryState error={failed || null} onRetry={() => void query.refetch()} />
       ) : (

@@ -14,7 +14,7 @@ import {
 } from "@/lib/offline/sync";
 
 const LABEL: Record<QueueItem["type"], string> = {
-  sale: "Sale", return: "Return", expense: "Expense", payment: "Payment",
+  sale: "Sale", return: "Return", expense: "Expense", payment: "Payment", statement: "Balance receipt",
   "order.create": "Purchase order", "order.receive": "Delivery", "product.create": "New product", "product.update": "Product change", "product.delete": "Product removal",
 };
 const REFRESH = 20_000;
@@ -55,7 +55,10 @@ export function OutboxSync() {
       }
     };
     const saved = () => {
-      for (const key of ["finance", "sales", "customers", "customer", "suppliers"]) void client.invalidateQueries({ queryKey: [key] });
+      for (const key of ["finance", "sales", "customers", "customer", "suppliers", "documents"]) void client.invalidateQueries({ queryKey: [key] });
+      // Read again even when no page is showing them, so they are saved on this
+      // device in case the connection goes next.
+      void client.refetchQueries({ queryKey: ["finance", "mine"], type: "inactive" });
     };
     const now = () => void cycle();
     read();

@@ -6,6 +6,9 @@ import { Minus, Plus, Trash2, ShoppingCart } from "lucide-react";
 import { Drawer } from "@/components/ui/drawer";
 import { Button } from "@/components/ui/button";
 import { ReceiptModal, type Receipt } from "@/components/cart/receipt-modal";
+import { CustomerPicker } from "@/components/cart/customer-picker";
+import { useCustomers } from "@/hooks/use-accounts";
+import { useConnected } from "@/hooks/use-connected";
 import { useCartStore } from "@/store/cart-store";
 import { useNotificationsStore } from "@/store/notifications-store";
 import { useProductsStore } from "@/store/products-store";
@@ -13,9 +16,10 @@ import { useUIStore } from "@/store/ui-store";
 import { useAuthStore } from "@/store/auth-store";
 import { isSalesperson } from "@/lib/roles";
 import { enqueue, flushQueue, queueChanged } from "@/lib/offline/sync";
-import { formatCurrency, cn } from "@/lib/utils";
+import { formatCurrency, formatPastTime, cn } from "@/lib/utils";
 
 const TAX_RATE = 0.03;
+const cents = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const PAYMENT_METHODS = ["Cash", "Mobile Money", "Card"] as const;
 
 // Date, time and a random tail, e.g. R-261222-071055-K3F. The database needs
@@ -33,7 +37,9 @@ export function CartDrawer() {
   const user = useAuthStore((s) => s.user);
   const open = useUIStore((s) => s.cartOpen);
   const setCartOpen = useUIStore((s) => s.setCartOpen);
-  const { lines, setQuantity, setUnitPrice, removeLine, clear } = useCartStore();
+  const { lines, customer, setCustomer, setQuantity, setUnitPrice, removeLine, clear } = useCartStore();
+  const accounts = useCustomers();
+  const connected = useConnected();
   const notify = useNotificationsStore((s) => s.add);
   const products = useProductsStore((s) => s.products);
 
@@ -42,19 +48,26 @@ export function CartDrawer() {
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
-  // The cart is a salesperson-only tool; never render it for other roles.
+  // Never rendered for roles that can't sell, such as accountants.
   if (!isSalesperson(user?.role)) return null;
 
-  const subtotal = lines.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
-  const tax = subtotal * TAX_RATE;
-  const total = subtotal + tax;
+  // In whole pesewas, exactly as the server adds them up.
+  const subtotal = cents(lines.reduce((s, l) => s + cents(l.unitPrice * l.quantity), 0));
+  const tax = cents(subtotal * TAX_RATE);
+  const total = cents(subtotal + tax);
   const unpriced = lines.some((l) => l.unitPrice <= 0);
 
-  const receivedNum = Number(received || 0);
+  const receivedNum = cents(Math.max(0, Number(received) || 0));
   // Change is only handed back on cash; other methods are verified for the exact amount.
-  const change = method === "Cash" ? Math.max(0, receivedNum - total) : 0;
+  const change = method === "Cash" ? Math.max(0, cents(receivedNum - total)) : 0;
   const shortfall = receivedNum < total;
-  const canCharge = lines.length > 0 && !unpriced && !shortfall;
+  // What isn't paid now goes on the chosen customer's account. An amount must be
+  // entered (0 counts), so nobody is put in debt by a box left empty.
+  const owing = customer && shortfall && received !== "" ? cents(total - receivedNum) : 0;
+  const canCharge = lines.length > 0 && !unpriced && (!shortfall || owing > 0);
+  const account = customer ? accounts.data?.find((c) => c.id === customer.id) : undefined;
+  const owedBefore = account?.balance ?? account?.creditBalance ?? 0;
+  const owedAfter = cents(owedBefore + owing);
 
   // Carts filled before products had database ids refer to them by SKU.
   const productOf = (id: string) => products.find((p) => p.id === id) ?? products.find((p) => p.sku === id);
@@ -66,7 +79,10 @@ export function CartDrawer() {
       enqueue("sale", {
         reference: number,
         method,
-        tax: Math.round(tax * 100) / 100,
+        tax,
+        paid: Math.min(receivedNum, total),
+        ...(change > 0 ? { received: receivedNum } : {}),
+        ...(customer ? { customer: { id: customer.id, name: customer.name, phone: customer.phone || undefined, isNew: customer.isNew } } : {}),
         items: lines.map((l) => {
           const product = productOf(l.productId);
           return {
@@ -87,25 +103,49 @@ export function CartDrawer() {
     setProblem(null);
     queueChanged();
     void flushQueue();
+    const seen = accounts.dataUpdatedAt;
     setReceipt({
+      title: "Sales Receipt",
       number,
-      dateTime: new Date().toLocaleString(),
+      dateTime: new Date().toLocaleString("en-GB"),
       business: user?.businessName ?? COMPANY_NAME,
       cashier: user?.name ?? "Cashier",
-      method,
-      lines: lines.map((l) => ({ name: l.name, brand: l.brand, quantity: l.quantity, unitPrice: l.unitPrice })),
-      subtotal,
-      tax,
-      total,
-      received: receivedNum,
-      change,
+      method: receivedNum > 0 ? method : "On credit",
+      customer: customer ? { name: customer.name, phone: customer.phone } : undefined,
+      sale: {
+        lines: lines.map((l) => ({ name: l.name, brand: l.brand, quantity: l.quantity, unitPrice: l.unitPrice })),
+        subtotal,
+        tax,
+        total,
+        received: receivedNum,
+        change,
+        onCredit: owing,
+      },
+      balance:
+        customer && (owing > 0 || owedBefore !== 0)
+          ? {
+              previous: owedBefore,
+              outstanding: owedAfter,
+              // Another till may have changed it since.
+              asOf: !connected && !customer.isNew && seen ? `Earlier balance as known on this till at ${formatPastTime(seen)}.` : undefined,
+            }
+          : undefined,
     });
     clear();
     setReceived("");
     setCartOpen(false);
-    const saleBody = `${formatCurrency(total)} · ${lines.length} item(s) · ${method}`;
     // notify() alerts every user of the business.
-    notify({ kind: "sale", title: "Sale completed", body: saleBody, href: "/pos" });
+    if (customer && owing > 0) {
+      notify({
+        kind: "sale",
+        title: "Sale on credit",
+        body: `${customer.name} took ${formatCurrency(total)} of goods and owes ${formatCurrency(owing)} of it.`,
+        href: `/customers?open=${customer.id}`,
+      });
+    } else {
+      const saleBody = `${formatCurrency(total)} · ${lines.length} item(s) · ${method}`;
+      notify({ kind: "sale", title: "Sale completed", body: saleBody, href: "/pos" });
+    }
   }
 
   return (
@@ -134,8 +174,10 @@ export function CartDrawer() {
                 </div>
               </div>
 
+              <CustomerPicker value={customer} onChange={setCustomer} />
+
               <div className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground">Payment</span>
+                <span className="w-16 shrink-0 text-xs text-muted-foreground">Payment</span>
                 <div className="flex flex-1 gap-1">
                   {PAYMENT_METHODS.map((m) => (
                     <button
@@ -179,8 +221,16 @@ export function CartDrawer() {
                   >
                     Exact
                   </button>
+                  {customer && (
+                    <button
+                      onClick={() => setReceived("0")}
+                      className="shrink-0 rounded-md border border-input px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted"
+                    >
+                      All on credit
+                    </button>
+                  )}
                 </div>
-                {method === "Cash" ? (
+                {owing > 0 ? null : method === "Cash" ? (
                   <div className="flex justify-between px-1 text-sm">
                     <span className="text-muted-foreground">Change</span>
                     <span className={cn("font-semibold tabular-nums", change > 0 ? "text-success" : "text-muted-foreground")}>
@@ -192,8 +242,22 @@ export function CartDrawer() {
                     Confirm the exact {method} amount was received — no change is given.
                   </p>
                 )}
-                {shortfall && received !== "" && (
-                  <p className="px-1 text-xs text-warning">Received is less than the total due.</p>
+                {customer && owing > 0 && (
+                  <div className="rounded-md bg-warning/10 px-3 py-2 text-xs">
+                    <p className="flex justify-between gap-2 font-medium">
+                      <span>Goes on {customer.name}&apos;s account</span>
+                      <span className="tabular-nums">{formatCurrency(owing)}</span>
+                    </p>
+                    <p className="flex justify-between gap-2 text-muted-foreground">
+                      <span>They will owe</span>
+                      <span className="tabular-nums">{formatCurrency(Math.max(0, owedAfter))}</span>
+                    </p>
+                  </div>
+                )}
+                {!customer && shortfall && received !== "" && (
+                  <p className="px-1 text-xs text-warning">
+                    Received is less than the total due. Choose a customer to sell the rest on credit.
+                  </p>
                 )}
               </div>
 
@@ -203,11 +267,11 @@ export function CartDrawer() {
                 </p>
               )}
               <div className="flex gap-2">
-                <Button variant="outline" className="flex-1" onClick={clear}>
+                <Button variant="outline" className="flex-1" onClick={() => { clear(); setReceived(""); }}>
                   Clear
                 </Button>
                 <Button className="flex-1" disabled={!canCharge} onClick={checkout}>
-                  Charge {formatCurrency(total)}
+                  {owing > 0 ? `Sell, ${formatCurrency(owing)} on credit` : `Charge ${formatCurrency(total)}`}
                 </Button>
               </div>
             </div>

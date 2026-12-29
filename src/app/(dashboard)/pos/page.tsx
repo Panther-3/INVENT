@@ -66,7 +66,7 @@ export default function PosPage() {
           </Button>
         ) : (
           <p className="rounded-md bg-muted px-3 py-1.5 text-xs text-muted-foreground">
-            Cart & checkout are available to salesperson accounts.
+            Your role can&apos;t sell from the cart.
           </p>
         )}
       </div>

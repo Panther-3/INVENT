@@ -7,7 +7,18 @@ import { useAuthStore } from "@/store/auth-store";
 import { can } from "@/lib/permissions";
 import { getJson } from "@/lib/http";
 import type { QueueItem } from "@/lib/offline/queue";
-import type { CustomerAccount, CustomerDetail, CustomerPayment, OrderLine, SuppliersData } from "@/lib/accounts";
+import { paidOf } from "@/hooks/use-my-sales";
+import { onCredit } from "@/lib/sales";
+import {
+  statementOf,
+  type CustomerAccount,
+  type CustomerDetail,
+  type CustomerPayment,
+  type CustomerPurchase,
+  type OrderLine,
+  type StatementLine,
+  type SuppliersData,
+} from "@/lib/accounts";
 
 // Accounts are shared by every user, so keep them fresh: refetch every 20
 // seconds and whenever the window regains focus.
@@ -29,13 +40,22 @@ export const customerPaymentsQuery = (userId?: string) => ({
   queryFn: () => getJson<{ payments: PaymentOf[] }>("/api/customers/payments").then((d) => d.payments),
 });
 
-/** Customers' payments taken on this device that the figures read at `figuresAt` don't include yet. */
-function useUnsentPayments(figuresAt: number): PaymentOf[] {
+type PurchaseOf = CustomerPurchase & { customer: { id: string; name: string; phone?: string } };
+interface Unsent {
+  payments: PaymentOf[];
+  sales: PurchaseOf[];
+  returned: { customerId: string; amount: number; date: string }[];
+}
+const cents = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/** Changes to customers' accounts made on this device that the figures read at `figuresAt` don't include yet. */
+function useUnsentAccounts(figuresAt: number): Unsent {
   const user = useAuthStore((s) => s.user);
   const { queue, justSent } = useUnsent(user?.id, figuresAt);
   return useMemo(() => {
     const waiting = new Set(queue.map((i) => i.id));
-    return [...queue, ...justSent.map((x) => x.item)]
+    const items = [...queue, ...justSent.map((x) => x.item)];
+    const payments = items
       .filter((i) => i.type === "payment" && i.payload.customerId)
       .map((i) => ({
         id: i.id,
@@ -46,17 +66,65 @@ function useUnsentPayments(figuresAt: number): PaymentOf[] {
         recordedBy: i.userName ?? "",
         waiting: waiting.has(i.id),
       }));
+    const sales = items
+      .filter((i) => i.type === "sale" && i.payload.customer)
+      .map((i): PurchaseOf => {
+        const p = i.payload;
+        const lines = (p.items as PurchaseOf["lines"]).map(({ name, quantity, unitPrice }) => ({ name, quantity, unitPrice }));
+        return {
+          id: i.id,
+          customer: p.customer as PurchaseOf["customer"],
+          reference: String(p.reference),
+          date: i.createdAt,
+          items: lines.reduce((a, l) => a + l.quantity, 0),
+          subtotal: cents(lines.reduce((a, l) => a + cents(l.quantity * l.unitPrice), 0)),
+          discount: Number(p.discount ?? 0),
+          tax: Number(p.tax ?? 0),
+          ...paidOf(p),
+          method: (p.method as string) ?? null,
+          cashier: i.userName ?? "",
+          lines,
+          waiting: waiting.has(i.id),
+        };
+      });
+    const returned = items
+      .filter((i) => i.type === "return" && i.payload.method === "Store credit" && i.payload.customerId)
+      .map((i) => ({
+        customerId: String(i.payload.customerId),
+        date: i.createdAt,
+        amount: cents((i.payload.items as { quantity: number; unitPrice: number }[]).reduce((a, l) => a + l.quantity * l.unitPrice, 0)),
+      }));
+    return { payments, sales, returned };
   }, [queue, justSent]);
 }
 
-const afterPaying = (c: CustomerAccount, payments: PaymentOf[]): CustomerAccount => {
-  const paid = payments.filter((p) => p.customerId === c.id).reduce((a, p) => a + p.amount, 0);
-  if (paid === 0) return c;
-  const cents = (n: number) => Math.round(n * 100) / 100;
-  return { ...c, creditBalance: Math.max(0, cents(c.creditBalance - paid)), collected: cents(c.collected + paid) };
-};
+const forCustomer = (u: Unsent, id: string): Unsent => ({
+  payments: u.payments.filter((p) => p.customerId === id),
+  sales: u.sales.filter((s) => s.customer.id === id),
+  returned: u.returned.filter((r) => r.customerId === id),
+});
 
-/** Customers and what they owe, with payments still waiting on this device already taken off. */
+function withUnsentAccount(c: CustomerAccount, mine: Unsent): CustomerAccount {
+  if (mine.payments.length + mine.sales.length + mine.returned.length === 0) return c;
+  const paid = mine.payments.reduce((a, p) => a + p.amount, 0);
+  const credit = mine.sales.reduce((a, s) => a + onCredit(s.total, s.paid), 0);
+  const back = mine.returned.reduce((a, r) => a + r.amount, 0);
+  const balance = cents((c.balance ?? c.creditBalance) + credit - paid - back);
+  return {
+    ...c,
+    balance,
+    creditBalance: Math.max(0, balance),
+    collected: cents(c.collected + paid),
+    totalSpent: cents(c.totalSpent + mine.sales.reduce((a, s) => a + s.total, 0)),
+    orders: c.orders + mine.sales.length,
+  };
+}
+
+const blank = (c: PurchaseOf["customer"]): CustomerAccount => ({
+  id: c.id, name: c.name, phone: c.phone ?? "", email: "", totalSpent: 0, orders: 0, creditBalance: 0, balance: 0, collected: 0, waiting: true,
+});
+
+/** Customers and what they owe, including sales and payments still waiting on this device. */
 export function useCustomers() {
   const user = useAuthStore((s) => s.user);
   const query = useQuery({
@@ -64,8 +132,15 @@ export function useCustomers() {
     enabled: can(user?.role, "customers:view"),
     ...LIVE,
   });
-  const unsent = useUnsentPayments(query.dataUpdatedAt);
-  const data = useMemo(() => query.data?.map((c) => afterPaying(c, unsent)), [query.data, unsent]);
+  const unsent = useUnsentAccounts(query.dataUpdatedAt);
+  const data = useMemo(() => {
+    if (!query.data) return undefined;
+    const known = new Set(query.data.map((c) => c.id));
+    // People added at the till who haven't reached the server yet.
+    const added = new Map(unsent.sales.filter((s) => !known.has(s.customer.id)).map((s) => [s.customer.id, blank(s.customer)]));
+    const all = added.size ? [...query.data, ...added.values()].sort((a, b) => a.name.localeCompare(b.name)) : query.data;
+    return all.map((c) => withUnsentAccount(c, forCustomer(unsent, c.id)));
+  }, [query.data, unsent]);
   return { ...query, data };
 }
 
@@ -85,14 +160,28 @@ export function useCustomer(id: string | null) {
   const detail = query.data?.customer.id === id ? query.data : undefined;
   const all = useQuery({ ...customerPaymentsQuery(user?.id), enabled: enabled && !detail, staleTime: 0 });
   const saved = detail ? detail.payments : all.data?.filter((p) => p.customerId === id);
-  const unsent = useUnsentPayments(detail ? query.dataUpdatedAt : all.dataUpdatedAt);
+  const unsent = useUnsentAccounts(detail ? query.dataUpdatedAt : all.dataUpdatedAt);
 
-  const known = new Set(saved?.map((p) => p.id));
-  const mine = unsent.filter((p) => p.customerId === id && !known.has(p.id));
+  const mine = forCustomer(unsent, id ?? "");
+  const knownPayments = new Set(saved?.map((p) => p.id));
+  mine.payments = mine.payments.filter((p) => !knownPayments.has(p.id));
+  const knownSales = new Set(detail?.purchases.map((s) => s.id));
+  mine.sales = mine.sales.filter((s) => !knownSales.has(s.id));
+
+  const newest = <T extends { date: string }>(a: T[], b: T[] = []) => [...a, ...b].sort((x, y) => y.date.localeCompare(x.date));
+  const added: StatementLine[] = newest([
+    ...mine.sales.map((s) => ({ date: s.date, label: `Receipt ${s.reference}`, amount: onCredit(s.total, s.paid) })),
+    ...mine.payments.map((p) => ({ date: p.date, label: p.method ? `Payment, ${p.method}` : "Payment", amount: -p.amount })),
+    ...mine.returned.map((r) => ({ date: r.date, label: "Returned goods", amount: -r.amount })),
+  ]).reverse().filter((l) => l.amount !== 0);
+
   return {
-    customer: detail && afterPaying(detail.customer, mine),
-    payments: saved || mine.length > 0 ? [...mine, ...(saved ?? [])].sort((a, b) => b.date.localeCompare(a.date)) : undefined,
-    purchases: detail?.purchases,
+    customer: detail && withUnsentAccount(detail.customer, mine),
+    payments: saved || mine.payments.length > 0 ? newest(mine.payments, saved) : undefined,
+    purchases: detail || mine.sales.length > 0 ? newest<CustomerPurchase>(mine.sales, detail?.purchases) : undefined,
+    /** Lines that add up to the balance, when this device has them. */
+    statement: detail?.statement ? statementOf([...detail.statement, ...added]) : undefined,
+    readAt: detail ? query.dataUpdatedAt : undefined,
     error: query.error,
   };
 }
@@ -104,7 +193,6 @@ export const NEW_ORDER = "New order";
 function withUnsent(data: SuppliersData, items: QueueItem[], waiting: Set<string>): SuppliersData {
   const mine = items.filter((i) => i.type.startsWith("order.") || (i.type === "payment" && i.payload.purchaseOrderId));
   if (mine.length === 0) return data;
-  const cents = (n: number) => Math.round(n * 100) / 100;
   const suppliers = data.suppliers.map((s) => ({ ...s }));
   const orders = Object.fromEntries(Object.entries(data.orders).map(([k, v]) => [k, v.map((o) => ({ ...o }))]));
   const payments = Object.fromEntries(Object.entries(data.payments).map(([k, v]) => [k, [...v]]));

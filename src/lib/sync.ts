@@ -5,6 +5,7 @@ export type OpType =
   | "return"
   | "expense"
   | "payment"
+  | "statement" // a receipt for an outstanding balance was printed
   | "order.create"
   | "order.receive"
   | "product.create"

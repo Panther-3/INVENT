@@ -24,7 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
 import { QueryState } from "@/components/shared/query-state";
-import { uploadDocument, useDocuments, useRefreshDocuments } from "@/hooks/use-documents";
+import { uploadDocument, useDocuments, useOlderReceipts, useRefreshDocuments } from "@/hooks/use-documents";
 import { useAuthStore } from "@/store/auth-store";
 import { useNotificationsStore } from "@/store/notifications-store";
 import { can } from "@/lib/permissions";
@@ -36,6 +36,8 @@ import {
   DOCUMENT_CATEGORIES,
   PREVIEWABLE,
   extOf,
+  foldersFor,
+  isSavedReceipt,
   uploadProblem,
   type DocumentCategory,
   type DocumentInfo,
@@ -46,6 +48,7 @@ type SortKey = "name" | "date" | "size";
 type Folder = "All" | DocumentCategory;
 
 const EMPTY: DocumentInfo[] = [];
+const PAGE = 50; // rows shown at a time
 const dayOf = (iso: string) => formatDay(toInputValue(new Date(iso)));
 const fileUrl = (id: string, download = false) => `/api/documents/${encodeURIComponent(id)}${download ? "?download=1" : ""}`;
 
@@ -72,7 +75,10 @@ export default function DocumentsPage() {
   const notify = useNotificationsStore((s) => s.add);
   const { data, error, refetch, isPending } = useDocuments();
   const refresh = useRefreshDocuments();
-  const files = data ?? EMPTY;
+  const role = useAuthStore((s) => s.user?.role);
+  const folders = foldersFor(role);
+  // The server only sends what this role may see; this also covers a list saved on the device earlier.
+  const listed = useMemo(() => (data?.documents ?? EMPTY).filter((f) => foldersFor(role).includes(f.category)), [data, role]);
 
   const [folder, setFolder] = useState<Folder>("All");
   const [query, setQuery] = useState("");
@@ -84,6 +90,23 @@ export default function DocumentsPage() {
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [shown, setShown] = useState(PAGE);
+  useEffect(() => setShown(PAGE), [folder, query, sortKey, sortDir]);
+
+  // Only the newest receipts are listed. A search also looks through the older ones.
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const listedReceipts = useMemo(() => listed.filter((f) => isSavedReceipt(f.id)), [listed]);
+  const unlisted = Math.max(0, (data?.receipts.count ?? 0) - listedReceipts.length);
+  const older = useOlderReceipts(search, unlisted > 0 && (folder === "All" || folder === "Receipts"));
+  const files = useMemo(() => {
+    if (!query.trim() || !older.data) return listed;
+    const known = new Set(listed.map((f) => f.id));
+    return [...listed, ...older.data.filter((f) => !known.has(f.id))];
+  }, [listed, older.data, query]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -98,7 +121,9 @@ export default function DocumentsPage() {
     });
   }, [files, folder, query, sortKey, sortDir]);
 
-  const totalSize = files.reduce((s, f) => s + f.size, 0);
+  const sizeOf = (list: DocumentInfo[]) => list.reduce((s, f) => s + f.size, 0);
+  const total = listed.length + unlisted;
+  const totalSize = sizeOf(listed) - sizeOf(listedReceipts) + (data?.receipts.bytes ?? 0);
   const opened = files.find((f) => f.id === openId) ?? null;
 
   function toggleSort(key: SortKey) {
@@ -202,7 +227,7 @@ export default function DocumentsPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Documents</h1>
-          <p className="text-sm text-muted-foreground">Company files — invoices, policies, manuals, and contracts.</p>
+          <p className="text-sm text-muted-foreground">{folders.length < DOCUMENT_CATEGORIES.length ? `${folders.join(" and ")}.` : "Company files — receipts, invoices, policies, manuals, and contracts."}</p>
         </div>
         {canManage && (
           <>
@@ -290,8 +315,8 @@ export default function DocumentsPage() {
         <div className="grid gap-6 lg:grid-cols-[200px_1fr]">
           {/* Folders */}
           <nav className="flex gap-1 overflow-x-auto lg:flex-col lg:overflow-visible">
-            {(["All", ...DOCUMENT_CATEGORIES] as const).map((c) => {
-              const count = c === "All" ? files.length : files.filter((f) => f.category === c).length;
+            {(["All", ...folders] as const).map((c) => {
+              const count = c === "All" ? total : listed.filter((f) => f.category === c).length + (c === "Receipts" ? unlisted : 0);
               const active = c === folder;
               return (
                 <button
@@ -317,7 +342,7 @@ export default function DocumentsPage() {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search by name or uploader…"
+                placeholder="Search by receipt, customer, name or uploader…"
                 className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none focus:border-brand focus:bg-background"
               />
             </div>
@@ -348,7 +373,7 @@ export default function DocumentsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {visible.map((f) => {
+                    {visible.slice(0, shown).map((f) => {
                       const { icon: Icon, tone } = typeLook(f.name);
                       return (
                         <tr key={f.id} onClick={() => setOpenId(f.id)} className="cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/40">
@@ -375,7 +400,7 @@ export default function DocumentsPage() {
                               >
                                 <Download className="size-4" />
                               </a>
-                              {canManage && (
+                              {canManage && !isSavedReceipt(f.id) && (
                                 <button
                                   onClick={(e) => { e.stopPropagation(); remove(f); }}
                                   className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
@@ -392,7 +417,7 @@ export default function DocumentsPage() {
                     {visible.length === 0 && (
                       <tr>
                         <td colSpan={6} className="px-5 py-14 text-center text-muted-foreground">
-                          {files.length === 0
+                          {total === 0
                             ? canManage
                               ? "No documents yet. Upload files or drag them onto this page."
                               : "No documents yet."
@@ -407,11 +432,23 @@ export default function DocumentsPage() {
               </div>
             </Card>
 
+            {visible.length > shown && (
+              <div className="flex justify-center">
+                <Button variant="outline" size="sm" onClick={() => setShown((n) => n + PAGE)}>
+                  Show more ({visible.length - shown} left)
+                </Button>
+              </div>
+            )}
+
             <div className="flex items-start gap-2 text-xs text-muted-foreground">
               <Info className="mt-0.5 size-3.5 shrink-0" />
               <p>
-                {files.length} {files.length === 1 ? "document" : "documents"} · {formatBytes(totalSize)}. Files are stored in
-                the shop&apos;s database, so everyone sees the same documents. Up to 10 MB per file.
+                {total} {total === 1 ? "document" : "documents"} · {formatBytes(totalSize)}. Files are stored in
+                the shop&apos;s database. Every sale and customer payment saves its receipt here as a PDF once it reaches the server;
+                those can&apos;t be renamed or deleted.{" "}
+                {unlisted > 0 && `The newest ${listedReceipts.length} receipts are listed: search to find any of the other ${unlisted}. `}
+                {data.preparing && "Receipts of earlier sales are still being made. "}
+                Cashiers see only {foldersFor("CASHIER").join(" and ")}. Up to 10 MB per file.
                 {!canManage && " Uploading, renaming and deleting is limited to owners and managers."}
               </p>
             </div>
@@ -467,6 +504,7 @@ function DocumentViewer({
     }
   }
 
+  const receipt = !!doc && isSavedReceipt(doc.id);
   const previewable = !!doc && PREVIEWABLE.has(doc.mimeType);
   const isImage = !!doc && doc.mimeType.startsWith("image/");
 
@@ -476,7 +514,7 @@ function DocumentViewer({
       onClose={onClose}
       size="lg"
       title={doc?.name}
-      subtitle={doc ? `${doc.category} · ${formatBytes(doc.size)} · uploaded by ${doc.uploadedBy} on ${dayOf(doc.createdAt)}` : undefined}
+      subtitle={doc ? `${doc.category} · ${formatBytes(doc.size)} · ${receipt ? "saved by the app for" : "uploaded by"} ${doc.uploadedBy} on ${dayOf(doc.createdAt)}` : undefined}
       footer={
         doc ? (
           <div className="flex flex-wrap gap-2">
@@ -487,7 +525,7 @@ function DocumentViewer({
             >
               <Download className="size-4" /> Download
             </a>
-            {canManage && (
+            {canManage && !receipt && (
               <Button variant="outline" onClick={() => onDelete(doc)}>
                 <Trash2 className="size-4" /> Delete
               </Button>
@@ -546,7 +584,7 @@ function DocumentViewer({
           )}
 
           {/* Details */}
-          {canManage && (
+          {canManage && !receipt && (
             <div className="space-y-3 rounded-lg border border-border p-4">
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-muted-foreground">Name</span>

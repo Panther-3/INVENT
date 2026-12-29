@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { dbFail, fail, requireAny } from "@/lib/api";
-import { customerAccounts } from "@/lib/accounts-server";
+import { customerAccounts, customerStatement } from "@/lib/accounts-server";
+import { PAYMENTS, paidOn } from "@/lib/sales-server";
 import type { CustomerDetail } from "@/lib/accounts";
 
 /** One customer with their payments and recorded purchases. */
@@ -14,7 +15,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const [customer] = await customerAccounts(auth.businessId, id);
     if (!customer) return fail(404, "That customer no longer exists.");
 
-    const [payments, sales] = await Promise.all([
+    const [payments, sales, statement] = await Promise.all([
       prisma.accountPayment.findMany({
         where: { businessId: auth.businessId, customerId: id },
         orderBy: { createdAt: "desc" },
@@ -24,8 +25,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
         where: { businessId: auth.businessId, customerId: id, status: { notIn: ["VOID", "SUSPENDED"] } },
         orderBy: { createdAt: "desc" },
         take: 50,
-        include: { items: { select: { quantity: true } } },
+        include: { items: true, payments: PAYMENTS, cashier: { select: { name: true } } },
       }),
+      customerStatement(auth.businessId, id),
     ]);
 
     const body: CustomerDetail = {
@@ -42,8 +44,14 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
         reference: s.reference,
         date: s.createdAt.toISOString(),
         items: s.items.reduce((a, i) => a + i.quantity, 0),
-        total: Number(s.total),
+        subtotal: Number(s.subtotal),
+        discount: Number(s.discount),
+        tax: Number(s.tax),
+        ...paidOn(s),
+        cashier: s.cashier.name,
+        lines: s.items.map((i) => ({ name: i.name, quantity: i.quantity, unitPrice: Number(i.unitPrice) })),
       })),
+      statement,
     };
     return NextResponse.json(body);
   } catch (e) {

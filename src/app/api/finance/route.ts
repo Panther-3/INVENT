@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { dbFail, readRange, requireAny } from "@/lib/api";
@@ -11,6 +12,13 @@ import { dayFigures, utc } from "@/lib/finance-server";
 
 const MAX_TRANSACTIONS = 1000;
 const DAY_MS = 86_400_000;
+
+// Money received when a sale "s" was made. The unpaid part of a credit sale is
+// revenue, but it only becomes money in when the customer pays it.
+const PAID = Prisma.sql`(
+  SELECT CASE WHEN s."customerId" IS NULL THEN s."total"
+              ELSE coalesce((SELECT sum(y."amount") FROM "Payment" y WHERE y."saleId" = s."id"), 0) END AS paid
+)`;
 
 /** Everything the Finance page shows for a date range, worked out from recorded transactions. */
 export async function GET(req: Request) {
@@ -46,12 +54,13 @@ export async function GET(req: Request) {
       prisma.$queryRaw<(Omit<FinanceTransaction, "at"> & { at: Date })[]>`
         SELECT * FROM (
           SELECT s."id", s."createdAt" AS at, 'income' AS type, 'Sales' AS category,
-                 'Sale ' || s."reference" AS description,
+                 'Sale ' || s."reference" || CASE WHEN m.paid < s."total" THEN ' (part paid)' ELSE '' END AS description,
                  (SELECT CASE y."method" WHEN 'CASH' THEN 'Cash' WHEN 'MOBILE_MONEY' THEN 'Mobile Money'
                                          WHEN 'CARD' THEN 'Card' ELSE 'Split' END
                   FROM "Payment" y WHERE y."saleId" = s."id" LIMIT 1) AS method,
-                 s."total"::float8 AS amount
-          FROM "Sale" s WHERE s."businessId" = ${biz} AND s."status" = 'COMPLETED'
+                 m.paid::float8 AS amount
+          FROM "Sale" s CROSS JOIN LATERAL ${PAID} m
+          WHERE m.paid > 0 AND s."businessId" = ${biz} AND s."status" = 'COMPLETED'
             AND s."createdAt" >= ${a}::timestamp AND s."createdAt" <= ${b}::timestamp
           UNION ALL
           SELECT "id", "incurredAt", 'expense', "category", coalesce("description", "category"), "method", "amount"::float8
@@ -74,14 +83,16 @@ export async function GET(req: Request) {
         ) t ORDER BY at DESC LIMIT ${MAX_TRANSACTIONS}`,
       prisma.$queryRaw<{ sales: number; tx: number; expenses: number; refunds: number }[]>`
         SELECT
-          (SELECT coalesce(sum("total"), 0) FROM "Sale" WHERE "businessId" = ${biz} AND "status" = 'COMPLETED'
-             AND "createdAt" >= ${a}::timestamp AND "createdAt" <= ${b}::timestamp)::float8 AS sales,
+          (SELECT coalesce(sum(m.paid), 0) FROM "Sale" s CROSS JOIN LATERAL ${PAID} m
+             WHERE s."businessId" = ${biz} AND s."status" = 'COMPLETED'
+             AND s."createdAt" >= ${a}::timestamp AND s."createdAt" <= ${b}::timestamp)::float8 AS sales,
           (SELECT coalesce(sum("amount"), 0) FROM "Expense" WHERE "businessId" = ${biz} AND "status" = 'PAID'
              AND "incurredAt" >= ${a}::timestamp AND "incurredAt" <= ${b}::timestamp)::float8 AS expenses,
           (SELECT coalesce(sum("refundTotal"), 0) FROM "SaleReturn" WHERE "businessId" = ${biz} AND "method" <> 'Store credit'
              AND "createdAt" >= ${a}::timestamp AND "createdAt" <= ${b}::timestamp)::float8 AS refunds,
-          ((SELECT count(*) FROM "Sale" WHERE "businessId" = ${biz} AND "status" = 'COMPLETED'
-             AND "createdAt" >= ${a}::timestamp AND "createdAt" <= ${b}::timestamp)
+          ((SELECT count(*) FROM "Sale" s CROSS JOIN LATERAL ${PAID} m
+             WHERE m.paid > 0 AND s."businessId" = ${biz} AND s."status" = 'COMPLETED'
+             AND s."createdAt" >= ${a}::timestamp AND s."createdAt" <= ${b}::timestamp)
            + (SELECT count(*) FROM "Expense" WHERE "businessId" = ${biz} AND "status" = 'PAID'
              AND "incurredAt" >= ${a}::timestamp AND "incurredAt" <= ${b}::timestamp)
            + (SELECT count(*) FROM "SaleReturn" WHERE "businessId" = ${biz} AND "method" <> 'Store credit'

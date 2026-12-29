@@ -3,10 +3,11 @@ import { prisma } from "@/lib/prisma";
 import { dbFail, requireAny } from "@/lib/api";
 import type { DashboardData } from "@/lib/dashboard";
 import { profit, sumFigures, type PeriodFigures } from "@/lib/finance";
+import { paidHow } from "@/lib/sales";
+import { PAYMENTS, paidOn } from "@/lib/sales-server";
 import { dayFigures, utc } from "@/lib/finance-server";
 
 const DAY_MS = 86_400_000;
-const METHOD_LABEL = { CASH: "Cash", MOBILE_MONEY: "Mobile Money", CARD: "Card", SPLIT: "Split" } as const;
 
 /** What customers were charged, as on the receipts. */
 const charged = (f: PeriodFigures) => f.sales - f.discounts + f.tax;
@@ -71,7 +72,7 @@ export async function GET(req: Request) {
         take: 8,
         include: {
           cashier: { select: { name: true } },
-          payments: { select: { method: true }, take: 1 },
+          payments: PAYMENTS,
           items: { select: { quantity: true } },
         },
       }),
@@ -114,7 +115,7 @@ export async function GET(req: Request) {
         id: s.id,
         reference: s.reference,
         soldBy: s.cashier.name,
-        method: s.payments[0] ? METHOD_LABEL[s.payments[0].method] : "—",
+        method: ((p) => paidHow(p.method, p.total, p.paid))(paidOn(s)),
         itemCount: s.items.reduce((a, i) => a + i.quantity, 0),
         at: s.createdAt.toISOString(),
         total: Number(s.total),

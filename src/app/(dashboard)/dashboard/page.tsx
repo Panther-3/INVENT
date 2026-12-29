@@ -14,6 +14,7 @@ import { useConnected } from "@/hooks/use-connected";
 import { useDashboard } from "@/hooks/use-dashboard";
 import { useMySales } from "@/hooks/use-my-sales";
 import type { DashboardData } from "@/lib/dashboard";
+import { paidHow } from "@/lib/sales";
 import { useAuthStore } from "@/store/auth-store";
 import { useProductsStore } from "@/store/products-store";
 import { cn, formatCurrency, formatNumber, formatPastTime } from "@/lib/utils";
@@ -104,7 +105,7 @@ function CashierDashboard({ businessName }: { businessName: string }) {
                           {s.reference}
                           {s.waiting && <Badge variant="warning" className="ml-2">Waiting to send</Badge>}
                         </td>
-                        <td className="px-5 py-3"><Badge variant="muted">{s.method}</Badge></td>
+                        <td className="px-5 py-3"><Badge variant="muted">{paidHow(s.method, s.total, s.paid ?? s.total)}</Badge></td>
                         <td className="px-5 py-3 text-right tabular-nums text-muted-foreground">{formatNumber(s.itemCount)}</td>
                         <td className="px-5 py-3 text-right font-medium tabular-nums">{formatCurrency(s.total)}</td>
                       </tr>
@@ -315,7 +316,10 @@ function Overview({ data }: { data: DashboardData }) {
               <tbody>
                 {data.recent.map((s) => (
                   <tr key={s.id} className="border-b border-border/60 last:border-0 hover:bg-muted/40">
-                    <td className="px-5 py-3 font-medium">{s.reference}</td>
+                    <td className="px-5 py-3 font-medium">
+                      {s.reference}
+                      {s.waiting && <Badge variant="warning" className="ml-2">Waiting to send</Badge>}
+                    </td>
                     <td className="px-5 py-3 text-muted-foreground">{s.soldBy}</td>
                     <td className="px-5 py-3"><Badge variant="muted">{s.method}</Badge></td>
                     <td className="px-5 py-3 text-muted-foreground">{formatWhen(s.at)}</td>

@@ -74,24 +74,47 @@
   background-clip: content-box;
 }
 
-/* Receipt printing: hide everything except the receipt element */
+/* Printing: only the receipt when one is open, otherwise the page itself.
+   The receipt sits directly in <body>, so a long one runs on to the next page. */
 @media print {
-  body * {
-    visibility: hidden !important;
+  .no-print,
+  body:has(> .receipt-root) > *:not(.receipt-root) {
+    display: none !important;
   }
-  #receipt,
-  #receipt * {
-    visibility: visible !important;
+  .receipt-root,
+  .receipt-root > div {
+    position: static !important;
+    display: block !important;
+    max-width: none !important;
+    max-height: none !important;
+    padding: 0 !important;
+  }
+  .receipt-root > .no-print {
+    display: none !important;
   }
   #receipt {
-    position: fixed;
-    inset: 0;
     margin: 0 auto;
     width: 320px;
-    box-shadow: none !important;
+    max-width: 100%;
+    overflow: visible !important;
     border: none !important;
+    box-shadow: none !important;
   }
-  .no-print {
-    display: none !important;
+  main table {
+    font-size: 11px;
+  }
+  main th,
+  main td {
+    padding: 6px !important;
+  }
+  main tr {
+    break-inside: avoid;
+  }
+  main tfoot {
+    display: table-row-group; /* the total once, at the end */
+  }
+  #receipt tr,
+  #receipt .flex {
+    break-inside: avoid;
   }
 }

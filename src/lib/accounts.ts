@@ -10,7 +10,9 @@ export interface CustomerAccount {
   totalSpent: number;
   orders: number;
   creditBalance: number; // what the customer owes the shop now
+  balance?: number; // the same, but below zero when they have paid in advance
   collected: number; // everything they've paid towards it
+  waiting?: boolean; // added at the till and not sent yet
 }
 
 export interface CustomerPayment {
@@ -28,12 +30,59 @@ export interface CustomerPurchase {
   date: string; // ISO date-time
   items: number;
   total: number;
+  // Everything a receipt needs, so one can be printed again later.
+  subtotal: number;
+  discount: number;
+  tax: number;
+  paid: number; // at the time of sale; the rest went on their account
+  method: string | null;
+  cashier: string;
+  lines: { name: string; quantity: number; unitPrice: number }[];
+  waiting?: boolean;
+}
+
+/** One line of what makes up a customer's balance: money owed is positive, money paid is negative. */
+export interface StatementLine {
+  date: string | null; // ISO
+  label: string;
+  amount: number;
+}
+
+const cents = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const LONGEST_STATEMENT = 25;
+
+/**
+ * The lines that explain today's balance: everything since the customer last owed
+ * nothing. They always add up to the balance. Very long ones start with the
+ * earlier lines rolled into one.
+ */
+export function statementOf(events: StatementLine[]): StatementLine[] {
+  let running = 0;
+  let from = 0;
+  let carried = 0;
+  events.forEach((e, i) => {
+    running = cents(running + e.amount);
+    if (running <= 0) {
+      from = i + 1;
+      carried = running;
+    }
+  });
+  let lines = events.slice(from);
+  let label = "Paid in advance";
+  if (lines.length > LONGEST_STATEMENT) {
+    const cut = lines.length - (LONGEST_STATEMENT - 1);
+    carried = cents(carried + lines.slice(0, cut).reduce((a, l) => a + l.amount, 0));
+    lines = lines.slice(cut);
+    if (carried > 0) label = "Balance brought forward";
+  }
+  return carried !== 0 ? [{ date: null, label, amount: carried }, ...lines] : lines;
 }
 
 export interface CustomerDetail {
   customer: CustomerAccount;
   payments: CustomerPayment[];
   purchases: CustomerPurchase[];
+  statement?: StatementLine[];
 }
 
 export type OrderStatus = "Ordered" | "Received";

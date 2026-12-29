@@ -12,7 +12,6 @@ import { documentsQuery } from "@/hooks/use-documents";
 import { financeQuery, salesQuery } from "@/hooks/use-finance";
 import { mySalesQuery } from "@/hooks/use-my-sales";
 import { returnsQuery } from "@/hooks/use-returns";
-import { isSalesperson } from "@/lib/roles";
 import type { SessionUser } from "@/types";
 
 interface SavedQuery {
@@ -52,7 +51,7 @@ export async function downloadForOffline(client: QueryClient, user: SessionUser)
   const staleTime = 10 * 60_000;
   const range = (preset: "today" | "week" | "month") => resolveRange({ ...DEFAULT_FILTER, preset });
   const jobs: (() => Promise<void>)[] = [];
-  if (isSalesperson(user.role)) jobs.push(() => client.prefetchQuery({ ...mySalesQuery(user.id), staleTime: 0 }));
+  if (user.role === "CASHIER") jobs.push(() => client.prefetchQuery({ ...mySalesQuery(user.id), staleTime: 0 }));
   if (can(user.role, "returns:use")) jobs.push(() => client.prefetchQuery({ ...returnsQuery(user.id, range("month")), staleTime }));
   if (can(user.role, "finance:view")) {
     jobs.push(() => client.prefetchQuery({ ...dashboardQuery(user.id), staleTime }));

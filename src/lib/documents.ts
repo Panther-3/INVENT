@@ -1,7 +1,24 @@
 // Rules for company documents, shared by the Documents page and the API.
+import type { Role } from "@/types";
 
-export const DOCUMENT_CATEGORIES = ["Invoices", "Policies", "Technical Manuals", "Contracts", "Other"] as const;
+export const DOCUMENT_CATEGORIES = ["Receipts", "Invoices", "Policies", "Technical Manuals", "Contracts", "Other"] as const;
 export type DocumentCategory = (typeof DOCUMENT_CATEGORIES)[number];
+
+/** The folders each role may open. The server applies this too, so it can't be got around. */
+const LIMITED: Partial<Record<Role, readonly DocumentCategory[]>> = {
+  CASHIER: ["Receipts", "Technical Manuals"],
+};
+export const foldersFor = (role?: Role | string | null): readonly DocumentCategory[] =>
+  LIMITED[role as Role] ?? DOCUMENT_CATEGORIES;
+/** For database queries: undefined when the role sees everything. */
+export const folderLimit = (role?: Role | string | null) => LIMITED[role as Role];
+
+/**
+ * Receipts the app saves by itself have ids that start with this. They are the
+ * shop's record of what was sold and paid, so nobody can rename or delete them.
+ */
+export const RECEIPT_ID = "receipt-";
+export const isSavedReceipt = (id: string) => id.startsWith(RECEIPT_ID);
 
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024; // 10 MB per file
 
@@ -47,4 +64,13 @@ export interface DocumentInfo {
   size: number;
   uploadedBy: string;
   createdAt: string; // ISO
+}
+
+/** What GET /api/documents returns. A busy shop has thousands of receipts, so only the newest are listed. */
+export interface DocumentList {
+  documents: DocumentInfo[];
+  /** Every receipt the app has saved, listed or not. */
+  receipts: { count: number; bytes: number };
+  /** Receipts of older sales are still being made. */
+  preparing: boolean;
 }

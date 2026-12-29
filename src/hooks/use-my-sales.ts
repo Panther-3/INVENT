@@ -7,6 +7,7 @@ import { toInputValue } from "@/lib/date-range";
 import { getJson } from "@/lib/http";
 import type { MySale, MySalesData } from "@/lib/my-sales";
 import type { QueueItem } from "@/lib/offline/queue";
+import { onCredit } from "@/lib/sales";
 import { useAuthStore } from "@/store/auth-store";
 
 export const mySalesQuery = (userId?: string) => ({
@@ -20,13 +21,19 @@ const cents = (n: number) => Math.round(n * 100) / 100;
 const linesTotal = (p: Record<string, unknown>) =>
   ((p.items as Line[]) ?? []).reduce((a, l) => a + l.quantity * l.unitPrice, 0);
 
+/** Total and paid part of a queued sale. */
+export const paidOf = (p: Record<string, unknown>) => {
+  const total = cents(linesTotal(p) - Number(p.discount ?? 0) + Number(p.tax ?? 0));
+  return { total, paid: Math.min(total, Number(p.paid ?? total)) };
+};
+
 const toSale = ({ id, createdAt, payload: p }: QueueItem): MySale => ({
   id,
   at: createdAt,
   reference: String(p.reference ?? ""),
   method: String(p.method ?? ""),
   itemCount: ((p.items as Line[]) ?? []).reduce((a, l) => a + l.quantity, 0),
-  total: cents(linesTotal(p) - Number(p.discount ?? 0) + Number(p.tax ?? 0)),
+  ...paidOf(p),
 });
 
 /**
@@ -63,7 +70,13 @@ export function useMySales() {
       .map((s) => ({ ...s, waiting: waitingIds.has(s.id) && !known.has(s.id) }));
 
     const byMethod = new Map<string, number>([["Cash", 0], ["Mobile Money", 0], ["Card", 0]]);
-    for (const s of sales) byMethod.set(s.method, (byMethod.get(s.method) ?? 0) + s.total);
+    let credit = 0;
+    for (const s of sales) {
+      const paid = s.paid ?? s.total;
+      if (paid > 0) byMethod.set(s.method ?? "—", (byMethod.get(s.method ?? "—") ?? 0) + paid);
+      credit += onCredit(s.total, paid);
+    }
+    if (credit > 0) byMethod.set("On credit", credit);
     const cashIn = (type: QueueItem["type"], amount: (p: Record<string, unknown>) => number) =>
       extra
         .filter((i) => i.type === type && i.payload.method === "Cash" && isToday(i.createdAt))

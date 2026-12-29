@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { dbFail, errorCode, fail, requireAny, round2 } from "@/lib/api";
 import { customerAccounts, lockCustomer } from "@/lib/accounts-server";
+import { quietly, savePaymentReceipt } from "@/lib/receipts-server";
 import { Refused } from "@/lib/refused";
 
 const schema = z.object({
@@ -51,6 +52,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       });
       return amount;
     });
+    await quietly(savePaymentReceipt(auth.businessId, p.id));
 
     const [customer] = await customerAccounts(auth.businessId, id);
     return NextResponse.json({ applied, customer }, { status: 201 });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { folderLimit } from "@/lib/documents";
 import { errorCode, recordedAt, requireUser } from "@/lib/api";
 
 /**
@@ -17,9 +18,16 @@ export async function GET() {
   const auth = await requireUser();
   if (auth instanceof NextResponse) return auth;
 
+  const folders = folderLimit(auth.role);
   try {
     const items = await prisma.notification.findMany({
-      where: { businessId: auth.businessId },
+      where: {
+        businessId: auth.businessId,
+        // News about a document names the file, so it follows the same limit as the file.
+        ...(folders && {
+          OR: [{ type: { not: "document" } }, ...folders.map((f) => ({ type: "document", body: { endsWith: `· ${f}` } }))],
+        }),
+      },
       orderBy: { createdAt: "desc" },
       take: 50,
       select: { id: true, type: true, title: true, body: true, href: true, createdAt: true },

@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { dbFail, fail, requireAny } from "@/lib/api";
-import { DOCUMENT_CATEGORIES, PREVIEWABLE, extOf } from "@/lib/documents";
-import { cleanName, disposition, listSelect, toInfo } from "@/lib/documents-server";
+import { DOCUMENT_CATEGORIES, PREVIEWABLE, extOf, isSavedReceipt } from "@/lib/documents";
+import { cleanName, disposition, inFolders, listSelect, toInfo } from "@/lib/documents-server";
 
 /**
  * The file itself. PDFs and images open in the browser (for the preview);
@@ -16,7 +16,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
   try {
     const doc = await prisma.document.findFirst({
-      where: { id, businessId: auth.businessId },
+      where: { id, businessId: auth.businessId, ...inFolders(auth.role) },
       select: { name: true, mimeType: true, data: true },
     });
     if (!doc) return fail(404, "That document no longer exists.");
@@ -36,6 +36,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
 }
 
+const KEPT = "The app saved this receipt as the shop's record, so it can't be changed or deleted.";
+
 const patchSchema = z.object({
   name: z.string().max(200).optional(),
   category: z.enum(DOCUMENT_CATEGORIES).optional(),
@@ -46,6 +48,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const auth = await requireAny("documents:manage");
   if (auth instanceof NextResponse) return auth;
   const { id } = await params;
+  if (isSavedReceipt(id)) return fail(403, KEPT);
   const parsed = patchSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return fail(400, "Choose a folder from the list.");
 
@@ -75,6 +78,7 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   const auth = await requireAny("documents:manage");
   if (auth instanceof NextResponse) return auth;
   const { id } = await params;
+  if (isSavedReceipt(id)) return fail(403, KEPT);
   try {
     const { count } = await prisma.document.deleteMany({ where: { id, businessId: auth.businessId } });
     if (count === 0) return fail(404, "That document no longer exists.");

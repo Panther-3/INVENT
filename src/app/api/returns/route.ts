@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { dbFail, readRange, requireAny } from "@/lib/api";
+import { customerAccounts } from "@/lib/accounts-server";
 import type { ReturnLine, ReturnRecord } from "@/lib/returns";
 import { applyDirect } from "@/lib/sync-server";
 
@@ -42,7 +43,18 @@ export async function GET(req: Request) {
         restock: l.restock,
       })),
     }));
-    return NextResponse.json({ returns });
+    // Who the receipt belongs to, so a refund can come off what they owe.
+    const bought = reference
+      ? await prisma.sale.findFirst({
+          where: { businessId: auth.businessId, reference: { equals: reference, mode: "insensitive" }, customerId: { not: null } },
+          select: { customerId: true },
+        })
+      : null;
+    const [customer] = bought ? await customerAccounts(auth.businessId, bought.customerId!) : [];
+    return NextResponse.json({
+      returns,
+      buyer: customer ? { id: customer.id, name: customer.name, owes: customer.creditBalance } : null,
+    });
   } catch (e) {
     return dbFail(e);
   }
