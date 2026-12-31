@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Download, Info, Plus, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -9,9 +9,15 @@ import { Input } from "@/components/ui/input";
 import { Tabs } from "@/components/ui/tabs";
 import { CashflowChart, MarginChart, type TrendPoint } from "@/components/finance/finance-charts";
 import { DateRangeFilter } from "@/components/shared/date-range-filter";
+import { FromLink } from "@/components/shared/from-link";
 import { QueryState } from "@/components/shared/query-state";
+import { NoMatches, SearchInput } from "@/components/shared/search-input";
+import { useConnected } from "@/hooks/use-connected";
+import { usePaused, useSearch } from "@/hooks/use-search";
+import { transactionText } from "@/lib/searchable";
+import { useUIStore } from "@/store/ui-store";
 import { UnsentNote } from "@/components/shared/unsent-note";
-import { useFinance } from "@/hooks/use-finance";
+import { useFinance, useFinanceSearch } from "@/hooks/use-finance";
 import { DEFAULT_FILTER, resolveRange, toInputValue, type DateRange } from "@/lib/date-range";
 import {
   EXPENSE_CATEGORIES,
@@ -24,7 +30,7 @@ import {
 } from "@/lib/finance";
 import { record } from "@/lib/outbox";
 import { can } from "@/lib/permissions";
-import { formatCurrency, cn, downloadCSV } from "@/lib/utils";
+import { formatCurrency, formatNumber, cn, downloadCSV } from "@/lib/utils";
 import { useAuthStore } from "@/store/auth-store";
 import { useNotificationsStore } from "@/store/notifications-store";
 
@@ -39,9 +45,18 @@ export default function FinancePage() {
   const [filter, setFilter] = useState(DEFAULT_FILTER);
   const range = useMemo(() => resolveRange(filter), [filter]);
   const { data, error, refetch, isPlaceholderData } = useFinance(range);
+  // A search result points to a transaction on its day.
+  const [target, setTarget] = useState("");
+  const fromLink = useCallback((get: (key: string) => string | null) => {
+    const day = get("day");
+    if (day) setFilter({ preset: "custom", from: day, to: day });
+    setTarget(get("q") ?? "");
+    setTab("transactions");
+  }, []);
 
   return (
     <div className="space-y-6">
+      <FromLink onLink={fromLink} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Finance</h1>
@@ -71,7 +86,7 @@ export default function FinancePage() {
       ) : (
         <div className={cn("transition-opacity", isPlaceholderData && "opacity-50")}>
           {tab === "overview" && <Overview data={data} range={range} />}
-          {tab === "transactions" && <Transactions data={data} range={range} />}
+          {tab === "transactions" && <Transactions data={data} range={range} target={target} />}
           {tab === "pnl" && <ProfitAndLoss data={data} range={range} />}
         </div>
       )}
@@ -227,7 +242,7 @@ function KpiCard({
 
 // --- Transactions ----------------------------------------------------------
 
-function Transactions({ data, range }: { data: FinanceData; range: DateRange }) {
+function Transactions({ data, range, target }: { data: FinanceData; range: DateRange; target: string }) {
   const [filter, setFilter] = useState<"all" | "income" | "expense">("all");
   const [adding, setAdding] = useState(false);
   const notify = useNotificationsStore((s) => s.add);
@@ -239,11 +254,22 @@ function Transactions({ data, range }: { data: FinanceData; range: DateRange }) 
     method: METHODS[0],
   });
 
-  const filtered = useMemo(
-    () => (filter === "all" ? data.transactions : data.transactions.filter((e) => e.type === filter)),
-    [data.transactions, filter]
-  );
+  const [query, setQuery] = useState(target);
+  useEffect(() => setQuery(target), [target]);
+  const searchAll = useUIStore((s) => s.openSearch);
+  const connected = useConnected();
   const truncated = data.transactionCount > data.transactions.length;
+  // A long period lists only its newest transactions; the server searches the rest.
+  const paused = usePaused(query.trim());
+  const rest = useFinanceSearch(range, paused, truncated && connected);
+  const searchable = useMemo(() => {
+    if (!truncated || !query.trim() || !rest.data) return data.transactions;
+    const known = new Set(data.transactions.map((t) => t.id));
+    return [...data.transactions, ...rest.data.filter((t) => !known.has(t.id))];
+  }, [truncated, query, rest.data, data.transactions]);
+  const { items: matching } = useSearch(searchable, query, transactionText, { near: false });
+  const filtered = useMemo(() => (filter === "all" ? matching : matching.filter((e) => e.type === filter)), [matching, filter]);
+  const sumOf = (type: "income" | "expense") => filtered.filter((e) => e.type === type).reduce((a, e) => a + e.amount, 0);
 
   function addExpense() {
     const amount = Number(draft.amount);
@@ -316,6 +342,15 @@ function Transactions({ data, range }: { data: FinanceData; range: DateRange }) 
               </Button>
             )}
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
+          <SearchInput value={query} onChange={setQuery} placeholder="Search description, category, method, amount…" className="min-w-[200px] max-w-sm flex-1" />
+          {query.trim() && (
+            <span className="ml-auto text-xs text-muted-foreground">
+              {formatNumber(filtered.length)} found · in {formatCurrency(sumOf("income"))} · out {formatCurrency(sumOf("expense"))}
+            </span>
+          )}
         </div>
 
         {adding && (
@@ -394,7 +429,16 @@ function Transactions({ data, range }: { data: FinanceData; range: DateRange }) 
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-5 py-12 text-center text-muted-foreground">
-                    No {filter === "all" ? "" : `${filter} `}transactions in this period.
+                    {query.trim() ? (
+                      <NoMatches
+                        query={query}
+                        what={`${filter === "all" ? "" : `${filter} `}transactions in this period`}
+                        onClear={() => setQuery("")}
+                        onSearchAll={() => searchAll(query.trim())}
+                      />
+                    ) : (
+                      `No ${filter === "all" ? "" : `${filter} `}transactions in this period.`
+                    )}
                   </td>
                 </tr>
               )}
@@ -403,8 +447,9 @@ function Transactions({ data, range }: { data: FinanceData; range: DateRange }) 
         </div>
         {truncated && (
           <p className="border-t border-border px-5 py-3 text-xs text-muted-foreground">
-            Listing the newest {data.transactions.length} of {data.transactionCount} transactions. The totals above
-            include all of them; choose a shorter period to list or export the rest.
+            {query.trim() && connected
+              ? `Searched all ${formatNumber(data.transactionCount)} transactions in this period.`
+              : `Listing the newest ${formatNumber(data.transactions.length)} of ${formatNumber(data.transactionCount)} transactions. The totals above include all of them; search, or choose a shorter period, to see the rest.`}
           </p>
         )}
       </Card>

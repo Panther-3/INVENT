@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, Fragment, useMemo, useState } from "react";
+import { useCallback, useEffect, Fragment, useMemo, useState } from "react";
 import {
-  AlertTriangle, Undo2, Plus, X, Search, Trash2, Package, PackageCheck, Download, ChevronRight,
+  AlertTriangle, Undo2, Plus, X, Trash2, Package, PackageCheck, Download, ChevronRight,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +13,13 @@ import { useProductsStore } from "@/store/products-store";
 import { useNotificationsStore } from "@/store/notifications-store";
 import { enqueue, flushQueue, queueChanged } from "@/lib/offline/sync";
 import { DateRangeFilter } from "@/components/shared/date-range-filter";
+import { FromLink } from "@/components/shared/from-link";
+import { ProductPicker } from "@/components/shared/product-picker";
 import { QueryState } from "@/components/shared/query-state";
+import { NoMatches, SearchInput } from "@/components/shared/search-input";
+import { useSearch } from "@/hooks/use-search";
+import { returnText } from "@/lib/searchable";
+import { useUIStore } from "@/store/ui-store";
 import { useReceipt, useReturns } from "@/hooks/use-returns";
 import { DEFAULT_FILTER, resolveRange, toInputValue } from "@/lib/date-range";
 import {
@@ -35,9 +41,19 @@ export default function ReturnsPage() {
   const [filter, setFilter] = useState(DEFAULT_FILTER);
   const range = useMemo(() => resolveRange(filter), [filter]);
   const { returns: loaded, error, refetch, isPlaceholderData } = useReturns(range);
-  const returns = useMemo(() => loaded ?? [], [loaded]);
+  const inPeriod = useMemo(() => loaded ?? [], [loaded]);
+  const [query, setQuery] = useState("");
+  const { items: returns } = useSearch(inPeriod, query, returnText, { near: false });
+  const searchAll = useUIStore((s) => s.openSearch);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  // A search result points to one return on its day.
+  const fromLink = useCallback((get: (key: string) => string | null) => {
+    const day = get("day");
+    if (day) setFilter({ preset: "custom", from: day, to: day });
+    setQuery(get("q") ?? "");
+    setExpanded(get("open"));
+  }, []);
 
   const totals = useMemo(() => {
     const refund = returns.reduce((s, r) => s + r.refundTotal, 0);
@@ -79,9 +95,11 @@ export default function ReturnsPage() {
         </div>
       </div>
 
+      <FromLink onLink={fromLink} />
       <DateRangeFilter value={filter} onChange={setFilter} />
       <p className="text-sm text-muted-foreground">
         Showing <span className="font-medium text-foreground">{range.label}</span>
+        {query.trim() && loaded && ` · ${formatNumber(returns.length)} of ${formatNumber(inPeriod.length)} returns match “${query.trim()}”. The figures below are for these.`}
       </p>
 
       {!loaded ? (
@@ -96,6 +114,9 @@ export default function ReturnsPage() {
       </div>
 
       <Card className="overflow-hidden">
+        <div className="border-b border-border p-4">
+          <SearchInput value={query} onChange={setQuery} placeholder="Search receipt, customer, product, reason…" className="max-w-sm" />
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full whitespace-nowrap text-sm">
             <thead>
@@ -161,7 +182,11 @@ export default function ReturnsPage() {
                 );
               })}
               {returns.length === 0 && (
-                <tr><td colSpan={7} className="px-5 py-12 text-center text-muted-foreground">No returns in this period.</td></tr>
+                <tr><td colSpan={7} className="px-5 py-12 text-center text-muted-foreground">
+                  {inPeriod.length === 0 && !query.trim() ? "No returns in this period." : (
+                    <NoMatches query={query} what="returns in this period" onClear={() => setQuery("")} onSearchAll={() => searchAll(query.trim())} />
+                  )}
+                </td></tr>
               )}
             </tbody>
           </table>
@@ -170,7 +195,7 @@ export default function ReturnsPage() {
       </div>
       )}
 
-      <NewReturnDrawer open={open} onClose={() => setOpen(false)} listed={returns} />
+      <NewReturnDrawer open={open} onClose={() => setOpen(false)} listed={inPeriod} />
     </div>
   );
 }
@@ -200,7 +225,6 @@ function NewReturnDrawer({ open, onClose, listed }: { open: boolean; onClose: ()
   const [reference, setReference] = useState("");
   const [customer, setCustomer] = useState("");
   const [method, setMethod] = useState<RefundMethod>("Cash");
-  const [pick, setPick] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [receipt, setReceipt] = useState(""); // the receipt number once it has been typed in full
@@ -215,13 +239,10 @@ function NewReturnDrawer({ open, onClose, listed }: { open: boolean; onClose: ()
     if (owes) setMethod("Store credit");
   }, [buyerId, buyerName, owes]);
 
-  const matches = pick.trim()
-    ? products.filter((p) => p.name.toLowerCase().includes(pick.toLowerCase()) || p.sku.toLowerCase().includes(pick.toLowerCase())).slice(0, 6)
-    : [];
   const refundTotal = lines.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
 
   function reset() {
-    setReference(""); setCustomer(""); setMethod("Cash"); setPick(""); setLines([]); setReceipt(""); setProblem(null);
+    setReference(""); setCustomer(""); setMethod("Cash"); setLines([]); setReceipt(""); setProblem(null);
   }
   function addProduct(id: string) {
     const p = products.find((x) => x.id === id);
@@ -230,7 +251,7 @@ function NewReturnDrawer({ open, onClose, listed }: { open: boolean; onClose: ()
       if (prev.some((l) => l.productId === id)) return prev;
       return [...prev, { productId: p.id, name: p.name, quantity: 1, unitPrice: p.sellingPrice || 0, reason: "Faulty", restock: defaultRestock("Faulty") }];
     });
-    setPick("");
+   
   }
   function patch(id: string, p: Partial<DraftLine>) {
     setLines((prev) => prev.map((l) => (l.productId === id ? { ...l, ...p } : l)));
@@ -356,20 +377,12 @@ function NewReturnDrawer({ open, onClose, listed }: { open: boolean; onClose: ()
         </label>
 
         {/* Product picker */}
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <input value={pick} onChange={(e) => setPick(e.target.value)} placeholder="Search a product to return…" className="h-9 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm outline-none focus:border-brand" />
-          {matches.length > 0 && (
-            <div className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border border-border bg-card shadow-lg">
-              {matches.map((p) => (
-                <button key={p.id} onClick={() => addProduct(p.id)} className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-muted">
-                  <span><span className="font-medium">{p.name}</span> <span className="text-xs text-muted-foreground">{p.sku}</span></span>
-                  <span className="text-xs text-muted-foreground">{formatCurrency(p.sellingPrice)}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <ProductPicker
+          placeholder="Search a product to return…"
+          onPick={(p) => addProduct(p.id)}
+          detail={(p) => [p.sku, p.brand].filter(Boolean).join(" · ")}
+          right={(p) => formatCurrency(p.sellingPrice)}
+        />
 
         {lines.length === 0 ? (
           <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">

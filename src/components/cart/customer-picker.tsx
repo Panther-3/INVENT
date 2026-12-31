@@ -3,23 +3,26 @@
 import { useState } from "react";
 import { UserPlus, UserRound, X } from "lucide-react";
 import { useCustomers } from "@/hooks/use-accounts";
+import { useListKeys, useSearch } from "@/hooks/use-search";
+import type { CustomerAccount } from "@/lib/accounts";
 import { newId } from "@/lib/offline/queue";
+import { customerText } from "@/lib/searchable";
 import type { CartCustomer } from "@/store/cart-store";
 import { cn, formatCurrency } from "@/lib/utils";
 
+const NONE: CustomerAccount[] = [];
 const plain = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
 /** Who is buying: one of the credit customers, someone new, or nobody in particular. */
 export function CustomerPicker({ value, onChange }: { value: CartCustomer | null; onChange: (c: CartCustomer | null) => void }) {
-  const customers = useCustomers().data ?? [];
+  const customers = useCustomers().data ?? NONE;
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState<{ name: string; phone: string } | null>(null);
 
   const q = plain(query);
-  const matches = customers
-    .filter((c) => !q || c.name.toLowerCase().includes(q) || c.phone.replace(/\s/g, "").includes(q.replace(/\s/g, "")))
-    .slice(0, 6);
+  const found = useSearch(customers, query, customerText, { rank: true });
+  const matches = found.items.slice(0, 6);
   const exact = customers.some((c) => plain(c.name) === q);
 
   function choose(c: CartCustomer) {
@@ -28,6 +31,12 @@ export function CustomerPicker({ value, onChange }: { value: CartCustomer | null
     setOpen(false);
     setAdding(null);
   }
+
+  const startAdding = () => setAdding(/^[\d+\s-]+$/.test(query) ? { name: "", phone: query } : { name: query, phone: "" });
+  const picked = (c: CustomerAccount) => choose({ id: c.id, name: c.name, phone: c.phone, isNew: c.waiting });
+  const { active, setActive, onKeyDown } = useListKeys(open ? matches.length + (exact ? 0 : 1) : 0, query, (i) =>
+    matches[i] ? picked(matches[i]) : startAdding()
+  );
 
   if (value) {
     const account = customers.find((c) => c.id === value.id);
@@ -114,7 +123,7 @@ export function CustomerPicker({ value, onChange }: { value: CartCustomer | null
             if (e.key === "Escape" && open) {
               e.stopPropagation();
               setOpen(false);
-            }
+            } else if (q || e.key !== "Enter") onKeyDown(e);
           }}
           placeholder="Walk-in, or search a name or phone"
           aria-label="Search customers"
@@ -122,11 +131,13 @@ export function CustomerPicker({ value, onChange }: { value: CartCustomer | null
         />
         {open && (
           <div className="absolute bottom-full z-10 mb-1 max-h-64 w-full overflow-y-auto rounded-lg border border-border bg-card shadow-lg">
-            {matches.map((c) => (
+            {found.close && <p className="border-b border-border/60 px-3 py-2 text-xs text-muted-foreground">No exact match. The closest spelling:</p>}
+            {matches.map((c, i) => (
               <button
                 key={c.id}
-                onClick={() => choose({ id: c.id, name: c.name, phone: c.phone, isNew: c.waiting })}
-                className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
+                onClick={() => picked(c)}
+                onMouseMove={() => setActive(i)}
+                className={cn("flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm", i === active && "bg-muted")}
               >
                 <span className="min-w-0">
                   <span className="block truncate font-medium">{c.name}</span>
@@ -139,8 +150,9 @@ export function CustomerPicker({ value, onChange }: { value: CartCustomer | null
             ))}
             {!exact && (
               <button
-                onClick={() => setAdding(/^[\d+\s-]+$/.test(query) ? { name: "", phone: query } : { name: query, phone: "" })}
-                className="flex w-full items-center gap-2 border-t border-border px-3 py-2 text-left text-sm font-medium text-brand hover:bg-muted"
+                onClick={startAdding}
+                onMouseMove={() => setActive(matches.length)}
+                className={cn("flex w-full items-center gap-2 border-t border-border px-3 py-2 text-left text-sm font-medium text-brand", active === matches.length && "bg-muted")}
               >
                 <UserPlus className="size-4 shrink-0" />
                 <span className="truncate">{q ? `New customer “${query.trim()}”` : "New customer"}</span>

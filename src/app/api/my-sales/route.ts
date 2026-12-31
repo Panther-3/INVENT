@@ -23,7 +23,7 @@ export async function GET(req: Request) {
       prisma.sale.findMany({
         where: { ...mine, createdAt: today },
         orderBy: { createdAt: "desc" },
-        include: { payments: PAYMENTS, items: { select: { quantity: true } } },
+        include: { payments: PAYMENTS, items: { select: { name: true, quantity: true, unitPrice: true } }, customer: { select: { id: true, name: true, phone: true } } },
       }),
       prisma.sale.aggregate({ where: { ...mine, createdAt: thisMonth }, _sum: { total: true }, _count: { _all: true } }),
       prisma.saleReturn.aggregate({
@@ -43,6 +43,11 @@ export async function GET(req: Request) {
         at: s.createdAt.toISOString(),
         itemCount: s.items.reduce((a, i) => a + i.quantity, 0),
         ...paidOn(s),
+        customer: s.customer ? { id: s.customer.id, name: s.customer.name, phone: s.customer.phone ?? undefined } : null,
+        subtotal: Number(s.subtotal),
+        discount: Number(s.discount),
+        tax: Number(s.tax),
+        lines: s.items.map((i) => ({ name: i.name, quantity: i.quantity, unitPrice: Number(i.unitPrice) })),
       })),
       month: { amount: Number(month._sum.total ?? 0), count: month._count._all },
       cashRefunds: Number(refunds._sum.refundTotal ?? 0),

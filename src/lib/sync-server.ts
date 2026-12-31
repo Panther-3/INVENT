@@ -378,6 +378,7 @@ const money = z.number().min(0, "Prices can't be negative.").max(10_000_000).tra
 const fieldSchemas = {
   name: z.string().trim().min(1, "The product needs a name.").max(200),
   sku: z.string().trim().min(1, "The product needs a SKU.").max(120),
+  barcode: text(64),
   category: z.string().trim().min(1, "The product needs a category.").max(80),
   brand: text(120),
   subCategory: text(120),
@@ -391,7 +392,8 @@ const fieldSchemas = {
 
 const wholeStock = z.number().int("Stock must be a whole number.").min(-1_000_000).max(1_000_000);
 
-const createSchema = z.object({ ...fieldSchemas, source: text(120).optional(), quantity: wholeStock });
+// A product added before the app had barcodes may still be waiting to send, without one.
+const createSchema = z.object({ ...fieldSchemas, barcode: fieldSchemas.barcode.optional(), source: text(120).optional(), quantity: wholeStock });
 
 async function categoryId(tx: Tx, businessId: string, name: string) {
   const c = await tx.category.upsert({
@@ -403,6 +405,14 @@ async function categoryId(tx: Tx, businessId: string, name: string) {
   return c.id;
 }
 
+/** One barcode means one product, or the till couldn't tell which was scanned. */
+async function barcodeIsFree(tx: Tx, businessId: string, barcode: string, except?: string) {
+  const other = await tx.product.findFirst({
+    where: { businessId, barcode, isActive: true, ...(except ? { NOT: { id: except } } : {}) }, select: { name: true },
+  });
+  if (other) throw new Refused(`Barcode ${barcode} is already on ${other.name}.`);
+}
+
 async function applyProductCreate(ctx: Ctx, p: z.infer<typeof createSchema>): Promise<Outcome> {
   const { tx, auth, opId, at } = ctx;
   const { category, quantity, source, ...fields } = p;
@@ -411,6 +421,7 @@ async function applyProductCreate(ctx: Ctx, p: z.infer<typeof createSchema>): Pr
     select: { id: true, name: true, isActive: true, quantity: true },
   });
   if (taken?.isActive) throw new Refused(`SKU ${p.sku} is already used by ${taken.name}.`);
+  if (p.barcode) await barcodeIsFree(tx, auth.businessId, p.barcode, taken?.id);
   const data = { ...fields, categoryId: await categoryId(tx, auth.businessId, category), isActive: true };
   // Adding back a product that was deleted brings its record (and history) back.
   const row = taken
@@ -453,7 +464,7 @@ async function applyProductUpdate(ctx: Ctx, u: z.infer<typeof updateSchema>): Pr
   ctx.touched.add(p.id);
 
   const now: Record<ProductField, FieldValue> = {
-    name: p.name, sku: p.sku, category: p.category?.name ?? "Misc", brand: p.brand, subCategory: p.subCategory,
+    name: p.name, sku: p.sku, barcode: p.barcode, category: p.category?.name ?? "Misc", brand: p.brand, subCategory: p.subCategory,
     specifications: p.specifications, unitOfMeasure: p.unitOfMeasure, packaging: p.packaging,
     costPrice: Number(p.costPrice), sellingPrice: Number(p.sellingPrice), reorderLevel: p.reorderLevel,
   };
@@ -476,6 +487,7 @@ async function applyProductUpdate(ctx: Ctx, u: z.infer<typeof updateSchema>): Pr
       });
       if (clash) throw new Refused(`SKU ${to} is already used by ${clash.name}.`);
     }
+    if (field === "barcode" && to) await barcodeIsFree(tx, auth.businessId, String(to), p.id);
     if (field === "category") data.categoryId = await categoryId(tx, auth.businessId, String(to));
     else data[field] = to;
   }
@@ -643,7 +655,7 @@ export async function serverProducts(businessId: string, ids?: string[]): Promis
     orderBy: [{ category: { name: "asc" } }, { name: "asc" }, { sku: "asc" }],
   });
   return rows.map((p) => ({
-    id: p.id, name: p.name, sku: p.sku, category: p.category?.name ?? "Misc",
+    id: p.id, name: p.name, sku: p.sku, barcode: p.barcode, category: p.category?.name ?? "Misc",
     brand: p.brand, subCategory: p.subCategory, specifications: p.specifications,
     unitOfMeasure: p.unitOfMeasure, packaging: p.packaging, department: p.department, source: p.source,
     costPrice: Number(p.costPrice), sellingPrice: Number(p.sellingPrice),

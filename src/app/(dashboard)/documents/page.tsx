@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Upload,
-  Search,
   Download,
   Trash2,
   FileText,
@@ -23,7 +22,11 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer } from "@/components/ui/drawer";
+import { FromLink } from "@/components/shared/from-link";
 import { QueryState } from "@/components/shared/query-state";
+import { CloseNote, NoMatches, SearchInput } from "@/components/shared/search-input";
+import { usePaused, useSearch } from "@/hooks/use-search";
+import { documentText } from "@/lib/searchable";
 import { uploadDocument, useDocuments, useOlderReceipts, useRefreshDocuments } from "@/hooks/use-documents";
 import { useAuthStore } from "@/store/auth-store";
 import { useNotificationsStore } from "@/store/notifications-store";
@@ -94,11 +97,13 @@ export default function DocumentsPage() {
   useEffect(() => setShown(PAGE), [folder, query, sortKey, sortDir]);
 
   // Only the newest receipts are listed. A search also looks through the older ones.
-  const [search, setSearch] = useState("");
-  useEffect(() => {
-    const timer = setTimeout(() => setSearch(query.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [query]);
+  const search = usePaused(query.trim(), 300);
+  // A search result points to one document.
+  const fromLink = useCallback((get: (key: string) => string | null) => {
+    setFolder("All");
+    setQuery(get("q") ?? "");
+    setOpenId(get("open"));
+  }, []);
   const listedReceipts = useMemo(() => listed.filter((f) => isSavedReceipt(f.id)), [listed]);
   const unlisted = Math.max(0, (data?.receipts.count ?? 0) - listedReceipts.length);
   const older = useOlderReceipts(search, unlisted > 0 && (folder === "All" || folder === "Receipts"));
@@ -108,18 +113,16 @@ export default function DocumentsPage() {
     return [...listed, ...older.data.filter((f) => !known.has(f.id))];
   }, [listed, older.data, query]);
 
+  const inFolder = useMemo(() => (folder === "All" ? files : files.filter((f) => f.category === folder)), [files, folder]);
+  const { items: matching, close } = useSearch(inFolder, query, documentText);
   const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = files.filter(
-      (f) => (folder === "All" || f.category === folder) && (!q || f.name.toLowerCase().includes(q) || f.uploadedBy.toLowerCase().includes(q))
-    );
-    return [...list].sort((a, b) => {
+    return [...matching].sort((a, b) => {
       const dir = sortDir === "asc" ? 1 : -1;
       if (sortKey === "size") return (a.size - b.size) * dir;
       if (sortKey === "name") return a.name.localeCompare(b.name) * dir;
       return a.createdAt.localeCompare(b.createdAt) * dir;
     });
-  }, [files, folder, query, sortKey, sortDir]);
+  }, [matching, sortKey, sortDir]);
 
   const sizeOf = (list: DocumentInfo[]) => list.reduce((s, f) => s + f.size, 0);
   const total = listed.length + unlisted;
@@ -337,15 +340,9 @@ export default function DocumentsPage() {
           </nav>
 
           <div className="min-w-0 space-y-4">
-            <div className="relative max-w-sm">
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search by receipt, customer, name or uploader…"
-                className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none focus:border-brand focus:bg-background"
-              />
-            </div>
+            <FromLink onLink={fromLink} />
+            <SearchInput value={query} onChange={setQuery} placeholder="Search by receipt, customer, name, uploader or date…" className="max-w-sm" />
+            <CloseNote show={close && !older.isFetching} query={query} />
 
             <Card className="overflow-hidden">
               <div className="overflow-x-auto">
@@ -422,7 +419,9 @@ export default function DocumentsPage() {
                               ? "No documents yet. Upload files or drag them onto this page."
                               : "No documents yet."
                             : query
-                              ? "No documents match your search."
+                              ? older.isFetching || search !== query.trim()
+                                ? "Searching older receipts…"
+                                : <NoMatches query={query} what={folder === "All" ? "documents" : `files in ${folder}`} onClear={() => { setQuery(""); setFolder("All"); }} />
                               : "This folder is empty."}
                         </td>
                       </tr>

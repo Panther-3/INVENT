@@ -217,6 +217,7 @@ export function NotificationCenter() {
         onClick={() => setOpen((o) => !o)}
         className="relative rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground"
         aria-label="Notifications"
+        aria-expanded={open}
       >
         <Bell className="size-5" />
         {unread > 0 && (

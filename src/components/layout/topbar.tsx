@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Menu, Search, LogOut, ShoppingCart } from "lucide-react";
+import { GlobalSearch } from "./global-search";
 import { SyncIndicator } from "./sync-indicator";
 import { NotificationCenter } from "./notification-center";
 import { useAuthStore } from "@/store/auth-store";
@@ -19,6 +20,7 @@ export function Topbar() {
   const user = useAuthStore((s) => s.user);
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
   const toggleCart = useUIStore((s) => s.toggleCart);
+  const openSearch = useUIStore((s) => s.openSearch);
   const cartCount = useCartStore((s) => s.lines.reduce((n, l) => n + l.quantity, 0));
   const showCart = isSalesperson(user?.role);
 
@@ -49,7 +51,8 @@ export function Topbar() {
   }
 
   return (
-    <header className="print:hidden sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-border bg-background/80 px-4 backdrop-blur lg:px-6">
+    // An open menu goes above the offline bar.
+    <header className="print:hidden sticky top-0 z-20 has-[[aria-expanded=true]]:z-[46] flex h-16 items-center gap-3 border-b border-border bg-background/80 px-4 backdrop-blur lg:px-6">
       <button
         onClick={toggleSidebar}
         className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground lg:hidden"
@@ -58,15 +61,16 @@ export function Topbar() {
         <Menu className="size-5" />
       </button>
 
-      <div className="relative hidden max-w-md flex-1 sm:block">
-        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-        <input
-          placeholder="Search products, sales, customers…"
-          className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus:border-brand focus:bg-background"
-        />
-      </div>
+      <GlobalSearch />
 
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
+        <button
+          onClick={() => openSearch()}
+          className="rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:hidden"
+          aria-label="Search"
+        >
+          <Search className="size-5" />
+        </button>
         <SyncIndicator />
         {showCart && (
           <button

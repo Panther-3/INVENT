@@ -23,6 +23,7 @@ export interface Product {
   sellingPrice: number;
   quantity: number;
   reorderLevel: number;
+  barcode?: string | null; // as printed on the pack
   // Catalogue fields (from the imported Excel sources)
   brand?: string | null;
   subCategory?: string | null;

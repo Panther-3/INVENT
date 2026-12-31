@@ -1,9 +1,7 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Search,
   Plus,
   Download,
   Users,
@@ -22,7 +20,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Drawer } from "@/components/ui/drawer";
+import { FromLink } from "@/components/shared/from-link";
 import { QueryState } from "@/components/shared/query-state";
+import { CloseNote, NoMatches, SearchInput } from "@/components/shared/search-input";
+import { useSearch } from "@/hooks/use-search";
+import { customerText } from "@/lib/searchable";
 import { useCustomer, useCustomers, useRefreshAccounts } from "@/hooks/use-accounts";
 import { useNotificationsStore } from "@/store/notifications-store";
 import { useAuthStore } from "@/store/auth-store";
@@ -64,18 +66,6 @@ function inSegment(c: CustomerAccount, seg: Segment) {
   return true;
 }
 
-/** Opens the customer a notification points to (/customers?open=…). */
-function OpenFromLink({ onOpen }: { onOpen: (id: string) => void }) {
-  const id = useSearchParams().get("open");
-  const router = useRouter();
-  useEffect(() => {
-    if (!id) return;
-    onOpen(id);
-    router.replace("/customers"); // so the same link works again
-  }, [id, onOpen, router]);
-  return null;
-}
-
 export default function CustomersPage() {
   const { data, error, refetch, isPending, dataUpdatedAt } = useCustomers();
   const customers = data ?? EMPTY;
@@ -91,14 +81,13 @@ export default function CustomersPage() {
   const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return customers.filter(
-      (c) =>
-        inSegment(c, segment) &&
-        (!q || c.name.toLowerCase().includes(q) || c.phone.includes(q) || c.email.toLowerCase().includes(q))
-    );
-  }, [customers, query, segment]);
+  const inTab = useMemo(() => customers.filter((c) => inSegment(c, segment)), [customers, segment]);
+  const { items: filtered, close } = useSearch(inTab, query, customerText);
+  // A notification or a search result can point to one customer (/customers?open=…).
+  const fromLink = useCallback((get: (key: string) => string | null) => {
+    if (get("open")) setSelectedId(get("open"));
+    if (get("q")) setQuery(get("q")!);
+  }, []);
 
   const totalOutstanding = customers.reduce((s, c) => s + c.creditBalance, 0);
   const owingCount = customers.filter((c) => c.creditBalance > 0).length;
@@ -134,9 +123,7 @@ export default function CustomersPage() {
 
   return (
     <div className="space-y-6">
-      <Suspense fallback={null}>
-        <OpenFromLink onOpen={setSelectedId} />
-      </Suspense>
+      <FromLink onLink={fromLink} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Credit customers</h1>
@@ -175,15 +162,7 @@ export default function CustomersPage() {
 
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
-              <div className="relative max-w-sm flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search name, phone, or email…"
-                  className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none focus:border-brand focus:bg-background"
-                />
-              </div>
+              <SearchInput value={query} onChange={setQuery} placeholder="Search name, phone, or email…" className="min-w-[200px] max-w-sm flex-1" />
               <div className="flex items-center gap-1 rounded-lg border border-border bg-muted/50 p-1">
                 {SEGMENTS.map((s) => (
                   <button
@@ -199,6 +178,8 @@ export default function CustomersPage() {
                 ))}
               </div>
             </div>
+
+            <CloseNote show={close} query={query} className="border-b border-border px-5 py-2.5" />
 
             {adding && (
               <div className="space-y-2 border-b border-border bg-muted/20 p-4">
@@ -272,7 +253,16 @@ export default function CustomersPage() {
                   {filtered.length === 0 && (
                     <tr>
                       <td colSpan={6} className="px-5 py-12 text-center text-muted-foreground">
-                        {customers.length === 0 ? "No customers yet." : "No customers match your filters."}
+                        {customers.length === 0 ? "No customers yet." : (
+                          <NoMatches
+                            query={query}
+                            what={segment === "all" ? "customers" : `${SEGMENTS.find((x) => x.value === segment)!.label} customers`}
+                            onClear={() => {
+                              setQuery("");
+                              setSegment("all");
+                            }}
+                          />
+                        )}
                       </td>
                     </tr>
                   )}

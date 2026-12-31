@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, Fragment } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from "react";
 import {
-  Search, Plus, Download, Truck, Wallet, ClipboardList, Star,
+  Plus, Download, Truck, Wallet, ClipboardList, Star,
   Phone, Mail, MapPin, Pencil, Trash2, ChevronRight, PackageCheck, X, Loader2,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
@@ -11,7 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs } from "@/components/ui/tabs";
 import { Drawer } from "@/components/ui/drawer";
+import { FromLink } from "@/components/shared/from-link";
 import { QueryState } from "@/components/shared/query-state";
+import { CloseNote, NoMatches, SearchInput } from "@/components/shared/search-input";
+import { useSearch } from "@/hooks/use-search";
+import { orderText, supplierText, type OrderRow } from "@/lib/searchable";
+import { useUIStore } from "@/store/ui-store";
 import { OfflineNote } from "@/components/suppliers/offline-note";
 import { NEW_ORDER, useRefreshAccounts, useSuppliersData } from "@/hooks/use-accounts";
 import { useConnected } from "@/hooks/use-connected";
@@ -154,9 +159,17 @@ const EMPTY_PAYMENTS: SupplierPayment[] = [];
 export default function SuppliersPage() {
   const [tab, setTab] = useState<Tab>("directory");
   const { data, error, refetch, isPending } = useSuppliersData();
+  // A search result points to one supplier or one order.
+  const [target, setTarget] = useState<{ open?: string; order?: string }>({});
+  const fromLink = useCallback((get: (key: string) => string | null) => {
+    const order = get("order") ?? undefined;
+    setTab(order ? "orders" : "directory");
+    setTarget({ open: get("open") ?? undefined, order });
+  }, []);
 
   return (
     <div className="space-y-6">
+      <FromLink onLink={fromLink} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Suppliers</h1>
@@ -168,22 +181,25 @@ export default function SuppliersPage() {
             { value: "orders", label: "Purchase orders" },
           ]}
           value={tab}
-          onChange={(v) => setTab(v as Tab)}
+          onChange={(v) => {
+            setTab(v as Tab);
+            setTarget({});
+          }}
         />
       </div>
 
       {!data ? (
         <QueryState error={isPending ? null : error} onRetry={() => refetch()} />
       ) : tab === "directory" ? (
-        <Directory data={data} />
+        <Directory data={data} target={target.open} />
       ) : (
-        <Orders data={data} />
+        <Orders data={data} target={target.order} />
       )}
     </div>
   );
 }
 
-function Directory({ data }: { data: SuppliersData }) {
+function Directory({ data, target }: { data: SuppliersData; target?: string }) {
   const { suppliers, orders } = data;
   const canManage = useCanManage();
   const refresh = useRefreshAccounts();
@@ -193,13 +209,11 @@ function Directory({ data }: { data: SuppliersData }) {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Supplier | null>(null);
   const [orderFor, setOrderFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (target) setSelectedId(target);
+  }, [target]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return suppliers.filter(
-      (s) => !q || s.name.toLowerCase().includes(q) || s.contactName.toLowerCase().includes(q) || s.categories.join(" ").toLowerCase().includes(q)
-    );
-  }, [suppliers, query]);
+  const { items: filtered, close } = useSearch(suppliers, query, supplierText);
 
   const payables = suppliers.reduce((s, x) => s + x.outstanding, 0);
   const openPos = Object.values(orders).flat().filter((p) => p.total - (p.paid ?? 0) > 0).length;
@@ -242,15 +256,8 @@ function Directory({ data }: { data: SuppliersData }) {
 
       <Card className="overflow-hidden">
         <div className="border-b border-border p-4">
-          <div className="relative max-w-sm">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search supplier, contact, or category…"
-              className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none focus:border-brand focus:bg-background"
-            />
-          </div>
+          <SearchInput value={query} onChange={setQuery} placeholder="Search supplier, contact, phone, or category…" className="max-w-sm" />
+          <CloseNote show={close} query={query} className="mt-3" />
         </div>
 
         <div className="overflow-x-auto">
@@ -299,7 +306,7 @@ function Directory({ data }: { data: SuppliersData }) {
                 </tr>
               ))}
               {filtered.length === 0 && (
-                <tr><td colSpan={canManage ? 6 : 5} className="px-5 py-12 text-center text-muted-foreground">{suppliers.length === 0 ? "No suppliers yet." : "No suppliers match your search."}</td></tr>
+                <tr><td colSpan={canManage ? 6 : 5} className="px-5 py-12 text-center text-muted-foreground">{suppliers.length === 0 ? "No suppliers yet." : <NoMatches query={query} what="suppliers" onClear={() => setQuery("")} />}</td></tr>
               )}
             </tbody>
           </table>
@@ -327,17 +334,27 @@ function Directory({ data }: { data: SuppliersData }) {
   );
 }
 
-function Orders({ data }: { data: SuppliersData }) {
+function Orders({ data, target }: { data: SuppliersData; target?: string }) {
   const { suppliers, orders: ordersMap } = data;
   const canManage = useCanManage();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const all = useMemo(() => {
+  const all = useMemo<OrderRow[]>(() => {
     return suppliers
       .flatMap((sup) => (ordersMap[sup.id] ?? []).map((o) => ({ ...o, supplierId: sup.id, supplierName: sup.name })))
       .sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number, undefined, { numeric: true }));
   }, [suppliers, ordersMap]);
+
+  const [query, setQuery] = useState("");
+  const { items: rows, close } = useSearch(all, query, orderText);
+  const searchAll = useUIStore((s) => s.openSearch);
+  const targetNumber = all.find((o) => o.id === target)?.number;
+  useEffect(() => {
+    if (!target || !targetNumber) return;
+    setExpanded(target);
+    setQuery(targetNumber);
+  }, [target, targetNumber]);
 
   const totals = useMemo(() => {
     const unpaid = all.filter((p) => p.total - (p.paid ?? 0) > 0);
@@ -353,7 +370,7 @@ function Orders({ data }: { data: SuppliersData }) {
     downloadCSV(
       "purchase-orders",
       ["PO", "Supplier", "Order date", "Delivery", "Expected", "Received", "Invoice no.", "Items", "Total", "Paid", "Balance", "Notes"],
-      all.map((p) => [
+      rows.map((p) => [
         p.number, p.supplierName, p.date, p.status, p.expectedDate ?? "", p.receivedDate ?? "", p.reference ?? "",
         p.lines.length, p.total, p.paid ?? 0, p.total - (p.paid ?? 0), p.notes ?? "",
       ])
@@ -377,6 +394,13 @@ function Orders({ data }: { data: SuppliersData }) {
       </div>
 
       <Card className="overflow-hidden">
+        <div className="border-b border-border p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <SearchInput value={query} onChange={setQuery} placeholder="Search PO, supplier, product, invoice…" className="min-w-[200px] max-w-sm flex-1" />
+            {query.trim() && <span className="ml-auto text-xs text-muted-foreground">{formatNumber(rows.length)} of {formatNumber(all.length)} orders</span>}
+          </div>
+          <CloseNote show={close} query={query} className="mt-3" />
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -391,7 +415,7 @@ function Orders({ data }: { data: SuppliersData }) {
               </tr>
             </thead>
             <tbody>
-              {all.map((p) => {
+              {rows.map((p) => {
                 const isOpen = expanded === p.id;
                 const d = deliveryState(p);
                 return (
@@ -426,15 +450,24 @@ function Orders({ data }: { data: SuppliersData }) {
                   </Fragment>
                 );
               })}
-              {all.length === 0 && (
-                <tr><td colSpan={7} className="px-5 py-12 text-center text-muted-foreground">No purchase orders yet.</td></tr>
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-5 py-12 text-center text-muted-foreground">
+                    {all.length === 0 ? "No purchase orders yet." : (
+                      <NoMatches query={query} what="purchase orders" onClear={() => setQuery("")} onSearchAll={() => searchAll(query.trim())} />
+                    )}
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
         </div>
       </Card>
 
-      <PurchaseOrderDrawer suppliers={suppliers} open={creating} onClose={() => setCreating(false)} onPlaced={(id) => setExpanded(id)} />
+      <PurchaseOrderDrawer suppliers={suppliers} open={creating} onClose={() => setCreating(false)} onPlaced={(id) => {
+        setQuery("");
+        setExpanded(id);
+      }} />
     </div>
   );
 }

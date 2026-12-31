@@ -24,7 +24,7 @@ const inputCls =
   "h-9 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30";
 
 const BLANK = {
-  name: "", sku: "", category: "", brand: "", subCategory: "", specifications: "",
+  name: "", sku: "", barcode: "", category: "", brand: "", subCategory: "", specifications: "",
   unitOfMeasure: "Piece", packaging: "Box", costPrice: "", sellingPrice: "", quantity: "", reorderLevel: "12",
 };
 
@@ -54,6 +54,7 @@ export function ProductFormDrawer({
       setForm({
         name: product.name ?? "",
         sku: product.sku ?? "",
+        barcode: product.barcode ?? "",
         category: product.category ?? "",
         brand: product.brand ?? "",
         subCategory: product.subCategory ?? "",
@@ -85,6 +86,7 @@ export function ProductFormDrawer({
     const common = {
       name: form.name.trim(),
       sku: form.sku.trim(),
+      barcode: form.barcode.trim() || null,
       category: form.category.trim(),
       brand: form.brand.trim() || null,
       subCategory: form.subCategory.trim() || null,
@@ -154,6 +156,18 @@ export function ProductFormDrawer({
       <div className="space-y-4">
         <Field label="Product name" required>
           <input className={inputCls} value={form.name} onChange={set("name")} placeholder="e.g. Brake Pad" />
+        </Field>
+
+        <Field label="Barcode">
+          <input
+            className={inputCls}
+            value={form.barcode}
+            onChange={set("barcode")}
+            // Scanners press Enter after the code.
+            onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
+            placeholder="Click here and scan the pack, or type the number"
+            autoComplete="off"
+          />
         </Field>
 
         <div className="grid grid-cols-2 gap-3">

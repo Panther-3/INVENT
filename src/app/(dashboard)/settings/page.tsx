@@ -14,6 +14,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { FromLink } from "@/components/shared/from-link";
+import { CloseNote, NoMatches, SearchInput } from "@/components/shared/search-input";
+import { useSearch } from "@/hooks/use-search";
+import { personText } from "@/lib/searchable";
 import { Drawer } from "@/components/ui/drawer";
 import { useAuthStore } from "@/store/auth-store";
 import { useBusinessStore } from "@/store/business-store";
@@ -37,8 +41,15 @@ const inputCls = selectClass;
 
 export default function SettingsPage() {
   const [section, setSection] = useState<Section>("business");
+  const [person, setPerson] = useState(""); // who a search result pointed to
+  const fromLink = useCallback((get: (key: string) => string | null) => {
+    const to = SECTIONS.find((s) => s.value === get("section"));
+    if (to) setSection(to.value);
+    setPerson(get("q") ?? "");
+  }, []);
   return (
     <div className="space-y-6">
+      <FromLink onLink={fromLink} />
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <p className="text-sm text-muted-foreground">Manage your business profile and the people who can sign in.</p>
@@ -59,7 +70,7 @@ export default function SettingsPage() {
         </nav>
         <div className="min-w-0">
           {section === "business" && <BusinessSection />}
-          {section === "team" && <TeamSection />}
+          {section === "team" && <TeamSection person={person} />}
           {section === "roles" && <RolesSection />}
         </div>
       </div>
@@ -175,9 +186,12 @@ interface TeamUser {
   isActive: boolean; lastLoginAt: string | null; createdAt: string;
 }
 
-function TeamSection() {
+function TeamSection({ person }: { person: string }) {
   const meId = useAuthStore((s) => s.user?.id);
   const [users, setUsers] = useState<TeamUser[]>([]);
+  const [query, setQuery] = useState(person);
+  useEffect(() => setQuery(person), [person]);
+  const { items: shown, close } = useSearch(users, query, personText);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [editing, setEditing] = useState<TeamUser | null>(null);
@@ -219,6 +233,10 @@ function TeamSection() {
           <div className="flex justify-center p-12"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
         ) : (
           <div className="overflow-x-auto">
+            <div className="space-y-3 border-b border-border px-5 pb-4 pt-1">
+              <SearchInput value={query} onChange={setQuery} placeholder="Search name, email, or role…" className="max-w-sm" />
+              <CloseNote show={close} query={query} />
+            </div>
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
@@ -230,7 +248,14 @@ function TeamSection() {
                 </tr>
               </thead>
               <tbody>
-                {users.map((u) => (
+                {shown.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-5 py-10 text-center">
+                      <NoMatches query={query} what="team members" onClear={() => setQuery("")} />
+                    </td>
+                  </tr>
+                )}
+                {shown.map((u) => (
                   <tr key={u.id} className="border-b border-border/60 last:border-0 hover:bg-muted/40">
                     <td className="px-5 py-3">
                       <div className="flex items-center gap-3">

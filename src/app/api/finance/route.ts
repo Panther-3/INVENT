@@ -9,6 +9,8 @@ import {
   type FinanceTransaction,
 } from "@/lib/finance";
 import { dayFigures, utc } from "@/lib/finance-server";
+import { termsOf } from "@/lib/search";
+import { matchesSql } from "@/lib/search-server";
 
 const MAX_TRANSACTIONS = 1000;
 const DAY_MS = 86_400_000;
@@ -20,7 +22,10 @@ const PAID = Prisma.sql`(
               ELSE coalesce((SELECT sum(y."amount") FROM "Payment" y WHERE y."saleId" = s."id"), 0) END AS paid
 )`;
 
-/** Everything the Finance page shows for a date range, worked out from recorded transactions. */
+/**
+ * Everything the Finance page shows for a date range, worked out from recorded
+ * transactions. With ?q= it lists only the transactions that match.
+ */
 export async function GET(req: Request) {
   const auth = await requireAny("finance:view", "reports:view");
   if (auth instanceof NextResponse) return auth;
@@ -34,24 +39,19 @@ export async function GET(req: Request) {
   const firstDay = new Date(from.getTime() + tz * 60_000).toISOString().slice(0, 10);
   const [a, b] = [utc(from), utc(to)];
 
-  try {
-    const [all, categories, payments, transactions, counts] = await Promise.all([
-      dayFigures(biz, prevFrom, to, tz),
-      prisma.$queryRaw<{ category: string; amount: number }[]>`
-        SELECT "category", sum("amount")::float8 AS amount
-        FROM "Expense"
-        WHERE "businessId" = ${biz} AND "status" = 'PAID'
-          AND "incurredAt" >= ${a}::timestamp AND "incurredAt" <= ${b}::timestamp
-        GROUP BY 1 ORDER BY 2 DESC`,
-      prisma.$queryRaw<{ type: string; amount: number }[]>`
-        SELECT "type"::text AS type, sum("amount")::float8 AS amount
-        FROM "AccountPayment"
-        WHERE "businessId" = ${biz}
-          AND "createdAt" >= ${a}::timestamp AND "createdAt" <= ${b}::timestamp
-        GROUP BY 1`,
-      // Money in and out. Refunds given as store credit move no cash, so they
-      // appear in the P&L but not here.
-      prisma.$queryRaw<(Omit<FinanceTransaction, "at"> & { at: Date })[]>`
+  const terms = termsOf(new URL(req.url).searchParams.get("q") ?? "");
+  const matching = terms.length
+    ? Prisma.sql`WHERE ${matchesSql(terms, tz, {
+        text: [Prisma.sql`t."description"`, Prisma.sql`t."category"`, Prisma.sql`t."method"`],
+        amounts: [Prisma.sql`t."amount"::numeric`],
+        at: Prisma.sql`t."at"`,
+      })}`
+    : Prisma.empty;
+
+  // Money in and out. Refunds given as store credit move no cash, so they
+  // appear in the P&L but not here.
+  const listTransactions = () =>
+    prisma.$queryRaw<(Omit<FinanceTransaction, "at"> & { at: Date })[]>`
         SELECT * FROM (
           SELECT s."id", s."createdAt" AS at, 'income' AS type, 'Sales' AS category,
                  'Sale ' || s."reference" || CASE WHEN m.paid < s."total" THEN ' (part paid)' ELSE '' END AS description,
@@ -80,7 +80,28 @@ export async function GET(req: Request) {
                  "method", "amount"::float8
           FROM "AccountPayment" WHERE "businessId" = ${biz}
             AND "createdAt" >= ${a}::timestamp AND "createdAt" <= ${b}::timestamp
-        ) t ORDER BY at DESC LIMIT ${MAX_TRANSACTIONS}`,
+        ) t ${matching} ORDER BY at DESC LIMIT ${MAX_TRANSACTIONS}`;
+
+  try {
+    if (terms.length) {
+      const list = await listTransactions();
+      return NextResponse.json({ transactions: list.map((t) => ({ ...t, at: t.at.toISOString() })) });
+    }
+    const [all, categories, payments, transactions, counts] = await Promise.all([
+      dayFigures(biz, prevFrom, to, tz),
+      prisma.$queryRaw<{ category: string; amount: number }[]>`
+        SELECT "category", sum("amount")::float8 AS amount
+        FROM "Expense"
+        WHERE "businessId" = ${biz} AND "status" = 'PAID'
+          AND "incurredAt" >= ${a}::timestamp AND "incurredAt" <= ${b}::timestamp
+        GROUP BY 1 ORDER BY 2 DESC`,
+      prisma.$queryRaw<{ type: string; amount: number }[]>`
+        SELECT "type"::text AS type, sum("amount")::float8 AS amount
+        FROM "AccountPayment"
+        WHERE "businessId" = ${biz}
+          AND "createdAt" >= ${a}::timestamp AND "createdAt" <= ${b}::timestamp
+        GROUP BY 1`,
+      listTransactions(),
       prisma.$queryRaw<{ sales: number; tx: number; expenses: number; refunds: number }[]>`
         SELECT
           (SELECT coalesce(sum(m.paid), 0) FROM "Sale" s CROSS JOIN LATERAL ${PAID} m

@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Loader2, Package, PackageCheck, Plus, Search, Trash2 } from "lucide-react";
+import { AlertTriangle, Loader2, Package, PackageCheck, Plus, Trash2 } from "lucide-react";
 import { Drawer } from "@/components/ui/drawer";
+import { ProductPicker } from "@/components/shared/product-picker";
 import { Button } from "@/components/ui/button";
 import { useProductsStore } from "@/store/products-store";
 import { useNotificationsStore } from "@/store/notifications-store";
@@ -59,7 +60,6 @@ export function PurchaseOrderDrawer({
 
   const [supplierId, setSupplierId] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([]);
-  const [pick, setPick] = useState("");
   const [date, setDate] = useState(today);
   const [expectedDate, setExpectedDate] = useState("");
   const [reference, setReference] = useState("");
@@ -77,7 +77,6 @@ export function PurchaseOrderDrawer({
     if (!open) return;
     setSupplierId(initialSupplierId ?? "");
     setLines([]);
-    setPick("");
     setDate(today());
     setExpectedDate("");
     setReference("");
@@ -95,18 +94,9 @@ export function PurchaseOrderDrawer({
     () => (supplier ? products.filter((p) => supplier.categories.includes(p.category)) : []),
     [supplier, products]
   );
+  const theirs = useMemo(() => new Set(supplierProducts.map((p) => p.id)), [supplierProducts]);
   const inOrder = new Set(lines.map((l) => l.productId));
   const lowStock = supplierProducts.filter((p) => isLow(p) && !inOrder.has(p.id));
-
-  const matches = useMemo(() => {
-    const q = pick.trim().toLowerCase();
-    if (!q) return [];
-    const theirs = new Set(supplierProducts.map((p) => p.id));
-    return products
-      .filter((p) => [p.name, p.sku, p.brand ?? ""].some((v) => v.toLowerCase().includes(q)))
-      .sort((a, b) => Number(theirs.has(b.id)) - Number(theirs.has(a.id)))
-      .slice(0, 8);
-  }, [pick, products, supplierProducts]);
 
   function addProduct(p: Product, quantity = 1) {
     setLines((prev) => {
@@ -126,7 +116,6 @@ export function PurchaseOrderDrawer({
         },
       ];
     });
-    setPick("");
   }
   const patch = (id: string, v: Partial<DraftLine>) =>
     setLines((prev) => prev.map((l) => (l.productId === id ? { ...l, ...v } : l)));
@@ -316,43 +305,13 @@ export function PurchaseOrderDrawer({
             </div>
           )}
 
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={pick}
-              onChange={(e) => setPick(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && matches[0]) {
-                  e.preventDefault();
-                  addProduct(matches[0]);
-                }
-              }}
-              placeholder="Search products by name, SKU or brand…"
-              className={cn(inputCls, "pl-9")}
-            />
-            {matches.length > 0 && (
-              <div className="absolute z-10 mt-1 max-h-72 w-full overflow-y-auto rounded-lg border border-border bg-card shadow-lg">
-                {matches.map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() => addProduct(p)}
-                    className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
-                  >
-                    <span className="min-w-0">
-                      <span className="block truncate font-medium">{p.name}</span>
-                      <span className="block truncate text-xs text-muted-foreground">
-                        {p.sku} · {p.stockKnown ? `${formatNumber(p.quantity)} in stock` : "stock not counted"}
-                        {inOrder.has(p.id) ? " · in this order" : ""}
-                      </span>
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {p.costPrice > 0 ? formatCurrency(p.costPrice) : "no cost yet"}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <ProductPicker
+            placeholder="Search products by name, SKU or brand…"
+            onPick={(p) => addProduct(p)}
+            first={theirs}
+            detail={(p) => `${p.sku} · ${p.stockKnown ? `${formatNumber(p.quantity)} in stock` : "stock not counted"}${inOrder.has(p.id) ? " · in this order" : ""}`}
+            right={(p) => (p.costPrice > 0 ? formatCurrency(p.costPrice) : "no cost yet")}
+          />
 
           {lines.length === 0 ? (
             <div

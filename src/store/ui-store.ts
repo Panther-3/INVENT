@@ -11,6 +11,12 @@ interface UIState {
   cartOpen: boolean;
   setCartOpen: (open: boolean) => void;
   toggleCart: () => void;
+  /** The search at the top of every page. */
+  searchOpen: boolean;
+  searchText: string;
+  openSearch: (text?: string) => void;
+  setSearchText: (text: string) => void;
+  closeSearch: () => void;
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -22,4 +28,9 @@ export const useUIStore = create<UIState>((set) => ({
   cartOpen: false,
   setCartOpen: (open) => set({ cartOpen: open }),
   toggleCart: () => set((s) => ({ cartOpen: !s.cartOpen })),
+  searchOpen: false,
+  searchText: "",
+  openSearch: (text) => set((s) => ({ searchOpen: true, searchText: text ?? s.searchText })),
+  setSearchText: (searchText) => set({ searchText, searchOpen: true }),
+  closeSearch: () => set({ searchOpen: false }),
 }));

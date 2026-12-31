@@ -16,6 +16,9 @@ import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/ui/tabs";
 import { DateRangeFilter } from "@/components/shared/date-range-filter";
 import { QueryState } from "@/components/shared/query-state";
+import { NoMatches, SearchInput } from "@/components/shared/search-input";
+import { dateWords, search, type Searchable } from "@/lib/search";
+import { useUIStore } from "@/store/ui-store";
 import { UnsentNote } from "@/components/shared/unsent-note";
 import { useFinance, useSales, type DbSale } from "@/hooks/use-finance";
 import { DEFAULT_FILTER, parseDay, resolveRange, toInputValue } from "@/lib/date-range";
@@ -35,6 +38,13 @@ const REPORTS: { value: ReportType; label: string; icon: LucideIcon }[] = [
   { value: "tax", label: "Tax", icon: Landmark },
 ];
 
+const SEARCH_HINT: Record<ReportType, string> = {
+  sales: "Search receipt, customer, product, amount…",
+  inventory: "Search product, code, brand, category…",
+  finance: "Search description, category, amount…",
+  tax: "Search a date, like 28 Dec…",
+};
+
 interface Kpi {
   label: string;
   value: string;
@@ -49,6 +59,38 @@ interface Section {
   footer?: (string | number)[];
   money: number[]; // column indices rendered as currency
   empty: string;
+  /** More to search each row by than its cells show. */
+  words?: string[];
+  /** Not a list of records, so searching leaves it whole. */
+  whole?: boolean;
+}
+
+interface SearchRow {
+  row: (string | number)[];
+  words: string;
+  money: number[];
+}
+const rowText = ({ row, words, money }: SearchRow): Searchable => ({
+  names: [...row.filter((c, i): c is string => typeof c === "string" && !money.includes(i)), words],
+  amounts: row.filter((c, i): c is number => typeof c === "number" && money.includes(i)),
+});
+
+const searchRows = new WeakMap<Section, SearchRow[]>();
+
+/** Only the rows that match, with a total of just those. */
+function matchingRows(section: Section, query: string): Section {
+  if (section.whole || !query.trim()) return section;
+  // Kept with the section, so typing another letter doesn't prepare a year of sales again.
+  let rows = searchRows.get(section);
+  if (!rows) {
+    rows = section.rows.map((row, i) => ({ row, words: section.words?.[i] ?? "", money: section.money }));
+    searchRows.set(section, rows);
+  }
+  const found = search(rows, query, rowText, { near: false }).items.map((r) => r.row);
+  const footer = section.footer?.map((cell, i) =>
+    i === 0 ? "Total of these" : typeof cell === "number" ? Number(found.reduce((a, r) => a + Number(r[i] || 0), 0).toFixed(2)) : cell
+  );
+  return { ...section, rows: found, footer };
 }
 
 interface ReportData {
@@ -80,10 +122,8 @@ function buildSales(inRange: DbSale[]): ReportData {
   const productRev = productRows.reduce((a, r) => a + (r[2] as number), 0);
 
   // Every individual sale in the period.
-  const txnRows = inRange
-    .slice()
-    .sort((a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime())
-    .map((s) => [
+  const newest = inRange.slice().sort((a, b) => new Date(b.dateTime).getTime() - new Date(a.dateTime).getTime());
+  const txnRows = newest.map((s) => [
       new Date(s.dateTime).toLocaleString("en-GB", {
         day: "2-digit",
         month: "short",
@@ -114,6 +154,7 @@ function buildSales(inRange: DbSale[]): ReportData {
         rows: txnRows,
         footer: ["Total", "", "", "", items, Number(totalSales.toFixed(2)), Number(creditSales.toFixed(2))],
         money: [5, 6],
+        words: newest.map((s) => [dateWords(s.dateTime), s.cashier, ...s.lines.map((l) => l.name)].join(" ")),
         empty: "No sales recorded in this period.",
       },
       {
@@ -147,6 +188,7 @@ function buildInventory(products: Product[]): ReportData {
         key: "stock",
         title: "Stock valuation",
         headers: ["Product", "SKU", "Qty", "Cost value", "Retail value"],
+        words: products.map((p) => [p.barcode, p.brand, p.category, p.subCategory, p.specifications].join(" ")),
         rows: products.map((p) => [
           p.name,
           p.sku,
@@ -176,6 +218,7 @@ function buildFinance(data: FinanceData): ReportData {
         key: "profit-and-loss",
         title: "Profit & loss",
         headers: ["Line", "Amount"],
+        whole: true,
         rows: pnlLines(data).map((l) => [l.label, Number(l.value.toFixed(2))]),
         money: [1],
         empty: "",
@@ -187,6 +230,7 @@ function buildFinance(data: FinanceData): ReportData {
             ? `Money in and out (newest ${data.transactions.length} of ${data.transactionCount})`
             : "Money in and out",
         headers: ["Date", "Category", "Description", "Method", "Amount"],
+        words: data.transactions.map((t) => dateWords(t.at)),
         rows: data.transactions.map((t) => [
           new Date(t.at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
           t.category,
@@ -216,9 +260,8 @@ function buildTax(inRange: DbSale[]): ReportData {
     byDay.set(key, e);
   }
 
-  const rows = [...byDay.entries()]
-    .sort((a, b) => b[0].localeCompare(a[0]))
-    .map(([day, e]) => [
+  const days = [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  const rows = days.map(([day, e]) => [
       parseDay(day).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
       e.orders,
       Number(e.net.toFixed(2)),
@@ -243,6 +286,7 @@ function buildTax(inRange: DbSale[]): ReportData {
         title: "Tax collected by day",
         headers: ["Date", "Orders", "Taxable", "Tax collected", "Gross"],
         rows,
+        words: days.map(([day]) => dateWords(day)),
         footer: ["Total", inRange.length, Number(taxableNet.toFixed(2)), Number(taxCollected.toFixed(2)), Number(gross.toFixed(2))],
         money: [2, 3, 4],
         empty: "No taxable sales in this period.",
@@ -279,6 +323,9 @@ export default function ReportsPage() {
     if (!salesQuery.data) return null;
     return report === "sales" ? buildSales(salesQuery.data.sales) : buildTax(salesQuery.data.sales);
   }, [report, products, financeQuery.data, salesQuery.data]);
+  const [text, setText] = useState("");
+  const searchAll = useUIStore((s) => s.openSearch);
+  const sections = useMemo(() => (data ? data.sections.map((s) => matchingRows(s, text)) : []), [data, text]);
   const dateFiltered = report !== "inventory";
   const failed = dateFiltered && !data && query.error;
 
@@ -287,7 +334,7 @@ export default function ReportsPage() {
 
   function handleExport() {
     if (!data) return;
-    const primary = data.sections[0];
+    const primary = sections[0];
     const suffix = dateFiltered ? `${toInputValue(range.start)}-to-${toInputValue(range.end)}` : "current";
     downloadCSV(`${report}-${primary.key}-${suffix}`, primary.headers, primary.rows);
   }
@@ -373,15 +420,33 @@ export default function ReportsPage() {
         ))}
       </div>
 
+      <div className="flex flex-wrap items-center gap-3">
+        <SearchInput
+          value={text}
+          onChange={setText}
+          placeholder={SEARCH_HINT[report]}
+          label="Search this report"
+          className="min-w-[200px] max-w-sm flex-1 print:hidden"
+        />
+        {text.trim() && (
+          <p className="text-sm text-muted-foreground">
+            Only rows matching “{text.trim()}” are listed. The figures at the top are for the whole {dateFiltered ? "period" : "stock"}.
+          </p>
+        )}
+      </div>
+
       {/* Detail tables */}
-      {data.sections.map((section) => (
+      {sections.map((section, si) => (
         <Card key={section.key} className="overflow-hidden">
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <ActiveIcon className="size-4 text-brand" />
               {section.title}
             </h3>
-            <Badge variant="muted">{formatNumber(section.rows.length)} rows</Badge>
+            <Badge variant="muted">
+              {formatNumber(section.rows.length)}
+              {section.rows.length < data.sections[si].rows.length && ` of ${formatNumber(data.sections[si].rows.length)}`} rows
+            </Badge>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -398,7 +463,11 @@ export default function ReportsPage() {
                 {section.rows.length === 0 ? (
                   <tr>
                     <td colSpan={section.headers.length} className="px-5 py-10 text-center text-sm text-muted-foreground">
-                      {section.empty}
+                      {data.sections[si].rows.length > 0 ? (
+                        <NoMatches query={text} what="rows" onClear={() => setText("")} onSearchAll={() => searchAll(text.trim())} />
+                      ) : (
+                        section.empty
+                      )}
                     </td>
                   </tr>
                 ) : (

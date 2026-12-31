@@ -1,11 +1,14 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { dbFail, errorCode, fail, requireAny } from "@/lib/api";
 import {
-  DOCUMENT_CATEGORIES, DOCUMENT_TYPES, MAX_DOCUMENT_BYTES, RECEIPT_ID, extOf, isSavedReceipt, uploadProblem, type DocumentList,
+  DOCUMENT_CATEGORIES, DOCUMENT_TYPES, MAX_DOCUMENT_BYTES, RECEIPT_ID, extOf, folderLimit, isSavedReceipt, uploadProblem, type DocumentList,
 } from "@/lib/documents";
 import { cleanName, inFolders, listSelect, toInfo } from "@/lib/documents-server";
 import { saveMissingReceipts } from "@/lib/receipts-server";
+import { termsOf } from "@/lib/search";
+import { matchesSql } from "@/lib/search-server";
 
 const NEWEST_RECEIPTS = 300;
 const MOST_FOUND = 200;
@@ -24,12 +27,18 @@ export async function GET(req: Request) {
 
     const q = new URL(req.url).searchParams.get("q")?.trim().slice(0, 100);
     if (q) {
-      const like = { contains: q.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" } as const;
-      const found = await prisma.document.findMany({
-        where: { ...saved, OR: [{ name: like }, { uploadedBy: { name: like } }] },
-        ...newest,
-        take: MOST_FOUND,
-      });
+      if (termsOf(q).length === 0) return NextResponse.json({ documents: [] });
+      const only = folderLimit(auth.role);
+      const ids = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT d."id" FROM "Document" d JOIN "User" u ON u."id" = d."uploadedById"
+        WHERE d."businessId" = ${auth.businessId} AND d."id" LIKE ${`${RECEIPT_ID}%`}
+          ${only ? Prisma.sql`AND d."category" IN (${Prisma.join([...only])})` : Prisma.empty}
+          AND ${matchesSql(termsOf(q), 0, {
+            text: [Prisma.sql`d."name"`, Prisma.sql`d."category"`, Prisma.sql`u."name"`],
+            at: Prisma.sql`d."createdAt"`,
+          })}
+        ORDER BY d."createdAt" DESC LIMIT ${MOST_FOUND}`;
+      const found = await prisma.document.findMany({ where: { id: { in: ids.map((d) => d.id) } }, ...newest });
       return NextResponse.json({ documents: found.map(toInfo) });
     }
 

@@ -1,8 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Search, Check, ShoppingCart } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { Check, ShoppingCart } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { FromLink } from "@/components/shared/from-link";
+import { CloseNote, NoMatches, SearchInput } from "@/components/shared/search-input";
+import { useSearch } from "@/hooks/use-search";
+import { byCode } from "@/lib/search";
+import { productText } from "@/lib/searchable";
 import { useProductsStore } from "@/store/products-store";
 import { ProductsLoading } from "@/components/inventory/products-loading";
 import { useCartStore } from "@/store/cart-store";
@@ -29,17 +34,26 @@ export default function PosPage() {
   const cartCount = useCartStore((s) => s.lines.reduce((n, l) => n + l.quantity, 0));
   const toggleCart = useUIStore((s) => s.toggleCart);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return products.filter(
-      (p) =>
-        (category === "All" || p.category === category) &&
-        (!q ||
-          p.name.toLowerCase().includes(q) ||
-          p.sku.toLowerCase().includes(q) ||
-          (p.brand ?? "").toLowerCase().includes(q))
-    );
-  }, [products, query, category]);
+  const inCategory = useMemo(
+    () => (category === "All" ? products : products.filter((p) => p.category === category)),
+    [products, category]
+  );
+  const { items: filtered, close } = useSearch(inCategory, query, productText, { rank: true });
+  const [scanned, setScanned] = useState("");
+  const fromLink = useCallback((get: (key: string) => string | null) => {
+    setQuery(get("q") ?? "");
+    setCategory("All");
+    setScanned("");
+  }, []);
+
+  /** Enter, which a scanner presses by itself: add the product with exactly this code, or the only one left. */
+  function enter() {
+    const p = byCode(products, query, (x) => [x.barcode, x.sku]) ?? (filtered.length === 1 && !close ? filtered[0] : null);
+    if (!p) return;
+    handleAdd(p.id);
+    setScanned(p.name);
+    setQuery("");
+  }
 
   function handleAdd(id: string) {
     const p = products.find((x) => x.id === id);
@@ -72,16 +86,23 @@ export default function PosPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-[220px] flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Scan barcode or search name, code, brand…"
-            className="h-11 w-full rounded-lg border border-input bg-background pl-9 pr-3 text-sm outline-none focus:border-brand focus:ring-2 focus:ring-ring/30"
-            autoFocus
-          />
-        </div>
+        <SearchInput
+          value={query}
+          onChange={(v) => {
+            setQuery(v);
+            setScanned("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            enter();
+            e.currentTarget.select(); // if it is not in the shop, the next scan replaces it
+          }}
+          placeholder="Scan barcode or search name, code, brand…"
+          className="min-w-[220px] flex-1"
+          inputClassName="h-11 bg-background focus:ring-2 focus:ring-ring/30"
+          autoFocus
+        />
         <select
           value={category}
           onChange={(e) => setCategory(e.target.value)}
@@ -93,6 +114,10 @@ export default function PosPage() {
           ))}
         </select>
       </div>
+
+      <FromLink onLink={fromLink} />
+      {scanned && <p className="-mt-1 text-sm text-success" role="status">Added to the cart: {scanned}</p>}
+      <CloseNote show={close} query={query} className="-mt-1" />
 
       <div className="grid min-h-0 flex-1 grid-cols-2 content-start gap-3 overflow-y-auto pr-1 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
         {filtered.map((p) => {
@@ -127,9 +152,16 @@ export default function PosPage() {
           );
         })}
         {filtered.length === 0 && (
-          <p className="col-span-full py-12 text-center text-sm text-muted-foreground">
-            No products match your search.
-          </p>
+          <div className="col-span-full py-12 text-center">
+            <NoMatches
+              query={query}
+              what={category === "All" ? "products" : `products in ${category}`}
+              onClear={() => {
+                setQuery("");
+                setCategory("All");
+              }}
+            />
+          </div>
         )}
       </div>
     </div>

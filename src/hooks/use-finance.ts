@@ -4,7 +4,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useConnected } from "@/hooks/use-connected";
 import { useAuthStore } from "@/store/auth-store";
 import type { DateRange } from "@/lib/date-range";
-import type { FinanceData } from "@/lib/finance";
+import type { FinanceData, FinanceTransaction } from "@/lib/finance";
 import { getJson } from "@/lib/http";
 
 /** A sale as stored in the database (GET /api/sales). */
@@ -19,6 +19,7 @@ export interface DbSale {
   total: number;
   paid?: number; // missing in figures saved by an older version: fully paid
   customer?: string | null;
+  cashier?: string;
   itemCount: number;
   lines: { name: string; quantity: number; unitPrice: number }[];
 }
@@ -49,6 +50,18 @@ export function useLive() {
 export function useFinance(range: DateRange, enabled = true) {
   const userId = useAuthStore((s) => s.user?.id);
   return useQuery({ ...financeQuery(userId, range), enabled, ...useLive() });
+}
+
+/** Transactions that match a search, when a period has more than the list holds. */
+export function useFinanceSearch(range: DateRange, query: string, enabled: boolean) {
+  const userId = useAuthStore((s) => s.user?.id);
+  const params = { from: range.start.toISOString(), to: range.end.toISOString(), tz: String(-range.start.getTimezoneOffset()), q: query };
+  return useQuery({
+    queryKey: ["finance", "search", `for:${userId}`, params],
+    queryFn: () => getJson<{ transactions: FinanceTransaction[] }>(`/api/finance?${new URLSearchParams(params)}`).then((d) => d.transactions),
+    enabled: enabled && !!userId && query.trim().length >= 2,
+    placeholderData: keepPreviousData,
+  });
 }
 
 export function useSales(range: DateRange, enabled = true) {

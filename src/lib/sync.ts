@@ -45,6 +45,7 @@ export interface ServerProduct {
   id: string;
   name: string;
   sku: string;
+  barcode: string | null;
   category: string;
   brand: string | null;
   subCategory: string | null;
@@ -66,6 +67,7 @@ export const MAX_OPS = 50;
 export const PRODUCT_FIELDS = {
   name: "name",
   sku: "SKU",
+  barcode: "barcode",
   category: "category",
   brand: "brand",
   subCategory: "sub-category",

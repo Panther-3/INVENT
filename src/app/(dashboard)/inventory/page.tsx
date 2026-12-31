@@ -1,10 +1,14 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Plus, Search, Download, Info, Pencil, Trash2, AlertTriangle } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { Plus, Download, Info, Pencil, Trash2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { FromLink } from "@/components/shared/from-link";
+import { CloseNote, NoMatches, SearchInput } from "@/components/shared/search-input";
+import { useSearch } from "@/hooks/use-search";
+import { productText } from "@/lib/searchable";
 import { useProductsStore } from "@/store/products-store";
 import { ProductFormDrawer } from "@/components/inventory/add-product-drawer";
 import { DeviceStockImport } from "@/components/inventory/device-stock-import";
@@ -40,18 +44,16 @@ export default function InventoryPage() {
     [products]
   );
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return products.filter((p) => {
-      if (category !== "All" && p.category !== category) return false;
-      if (status !== "all" && statusOf(p) !== status) return false;
-      if (q) {
-        const hay = `${p.name} ${p.sku} ${p.category} ${p.brand ?? ""} ${p.specifications ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [products, query, category, status]);
+  const inFilters = useMemo(
+    () => products.filter((p) => (category === "All" || p.category === category) && (status === "all" || statusOf(p) === status)),
+    [products, category, status]
+  );
+  const { items: filtered, close } = useSearch(inFilters, query, productText);
+  const fromLink = useCallback((get: (key: string) => string | null) => {
+    setQuery(get("q") ?? "");
+    setCategory("All");
+    setStatus("all");
+  }, []);
 
   const unpriced = products.filter((p) => p.sellingPrice <= 0).length;
   const lowStock = products.filter((p) => p.stockKnown && p.quantity <= p.reorderLevel).length;
@@ -74,9 +76,9 @@ export default function InventoryPage() {
   function exportCsv() {
     downloadCSV(
       "inventory.csv",
-      ["Code", "Name", "Brand", "Category", "Sub-category", "Specification", "Unit", "Packaging", "Cost", "Price", "Qty"],
+      ["Code", "Barcode", "Name", "Brand", "Category", "Sub-category", "Specification", "Unit", "Packaging", "Cost", "Price", "Qty"],
       filtered.map((p) => [
-        p.sku, p.name, p.brand ?? "", p.category, p.subCategory ?? "", p.specifications ?? "",
+        p.sku, p.barcode ?? "", p.name, p.brand ?? "", p.category, p.subCategory ?? "", p.specifications ?? "",
         p.unitOfMeasure ?? "", p.packaging ?? "", p.costPrice, p.sellingPrice, p.quantity,
       ])
     );
@@ -86,6 +88,7 @@ export default function InventoryPage() {
 
   return (
     <div className="space-y-6">
+      <FromLink onLink={fromLink} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Inventory</h1>
@@ -116,15 +119,7 @@ export default function InventoryPage() {
 
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name, code, brand, spec…"
-              className="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-3 text-sm outline-none focus:border-brand focus:bg-background"
-            />
-          </div>
+          <SearchInput value={query} onChange={setQuery} placeholder="Search name, code, barcode, brand, spec…" className="min-w-[220px] flex-1" />
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value)}
@@ -147,6 +142,8 @@ export default function InventoryPage() {
           </select>
           <span className="ml-auto text-xs text-muted-foreground">{formatNumber(filtered.length)} shown</span>
         </div>
+
+        <CloseNote show={close} query={query} className="border-b border-border px-4 py-2.5" />
 
         {/* Spreadsheet-style table: single-line rows, horizontal scroll on narrow screens */}
         <div className="overflow-x-auto">
@@ -180,7 +177,10 @@ export default function InventoryPage() {
                     <td className="max-w-[160px] truncate text-muted-foreground" title={p.subCategory ?? ""}>{p.subCategory ?? "—"}</td>
                     <td className="max-w-[180px] truncate text-muted-foreground" title={p.specifications ?? ""}>{p.specifications ?? "—"}</td>
                     <td className="text-muted-foreground">{unit || "—"}</td>
-                    <td className="font-mono text-xs text-muted-foreground">{p.sku}</td>
+                    <td className="font-mono text-xs text-muted-foreground" title={p.barcode ? `Barcode ${p.barcode}` : undefined}>
+                      {p.sku}
+                      {p.barcode && <span className="block text-[11px]">{p.barcode}</span>}
+                    </td>
                     <td className="text-right tabular-nums text-muted-foreground">{formatCurrency(p.costPrice)}</td>
                     <td className="text-right font-medium tabular-nums">{formatCurrency(p.sellingPrice)}</td>
                     <td className="text-right tabular-nums">
@@ -222,7 +222,15 @@ export default function InventoryPage() {
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={canManage ? 12 : 11} className="px-5 py-12 text-center text-muted-foreground">
-                    No products match your filters.
+                    <NoMatches
+                      query={query}
+                      what={category === "All" && status === "all" ? "products" : "products in these filters"}
+                      onClear={() => {
+                        setQuery("");
+                        setCategory("All");
+                        setStatus("all");
+                      }}
+                    />
                   </td>
                 </tr>
               )}

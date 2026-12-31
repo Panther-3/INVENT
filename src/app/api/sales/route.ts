@@ -22,7 +22,7 @@ export async function GET(req: Request) {
         createdAt: { gte: range.from, lte: range.to },
       },
       orderBy: { createdAt: "desc" },
-      include: { items: true, payments: PAYMENTS, customer: { select: { name: true } } },
+      include: { items: true, payments: PAYMENTS, customer: { select: { name: true } }, cashier: { select: { name: true } } },
     });
     return NextResponse.json({
       sales: sales.map((s) => ({
@@ -34,6 +34,7 @@ export async function GET(req: Request) {
         tax: Number(s.tax),
         ...paidOn(s),
         customer: s.customer?.name ?? null,
+        cashier: s.cashier.name,
         itemCount: s.items.reduce((a, i) => a + i.quantity, 0),
         lines: s.items.map((i) => ({ name: i.name, quantity: i.quantity, unitPrice: Number(i.unitPrice) })),
       })),

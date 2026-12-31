@@ -8,6 +8,12 @@ export interface MySale {
   itemCount: number;
   total: number; // tax included, as on the receipt
   paid?: number; // the rest went on the customer's account; missing in older saved figures
+  // For printing the receipt again. Also missing in older saved figures.
+  customer?: { id: string; name: string; phone?: string } | null;
+  subtotal?: number;
+  discount?: number;
+  tax?: number;
+  lines?: { name: string; quantity: number; unitPrice: number }[];
 }
 
 export interface MySalesData {
